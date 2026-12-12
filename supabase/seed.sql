@@ -1,0 +1,2 @@
+-- Intentionally empty: user-owned records are created after a user signs up.
+-- Add only non-sensitive reference data here; never seed auth.users or credentials.

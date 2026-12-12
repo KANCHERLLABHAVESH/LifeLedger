@@ -1,0 +1,30 @@
+{
+  "expo": {
+    "name": "LifeLedger",
+    "slug": "lifeledger",
+    "scheme": "lifeledger",
+    "version": "1.0.0",
+    "platforms": ["android", "ios", "web"],
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "plugins": [
+      "expo-router",
+      "expo-secure-store",
+      "expo-notifications",
+      ["expo-image-picker", {
+        "photosPermission": "LifeLedger uses your photo library so you can add invoice and receipt images.",
+        "cameraPermission": "LifeLedger uses your camera so you can photograph invoices and receipts.",
+        "microphonePermission": false
+      }]
+    ],
+    "experiments": { "typedRoutes": true },
+    "web": { "bundler": "metro", "output": "static" },
+    "android": {
+      "package": "com.bhavesh.lifeledger",
+      "permissions": ["CAMERA"]
+    },
+    "ios": {
+      "bundleIdentifier": "com.bhavesh.lifeledger"
+    }
+  }
+}
