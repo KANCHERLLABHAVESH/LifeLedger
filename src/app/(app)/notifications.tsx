@@ -1,11 +1,16 @@
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Badge, Button, Card, Icon, Notice, PageHeader, ScrollScreen, SkeletonList, StateView } from '@/src/components/ui';
+import { radius, space, type, webTransition } from '@/lib/ui/tokens';
 import { useAppRouter as useRouter } from '@/lib/platform/app-router';
 import { getUnreadNotificationCount, listNotifications, markAllNotificationsRead, markNotificationRead, type NotificationLog } from '@/lib/supabase/services/notifications';
+import { useAppTheme } from '@/lib/settings/theme';
+import { useRegionalSettings } from '@/lib/settings/regional';
 
 export default function NotificationsScreen() {
+  const { colors } = useAppTheme();
+  const regional = useRegionalSettings();
   const router = useRouter();
   const [items, setItems] = useState<NotificationLog[]>([]);
   const [loading, setLoading] = useState(true);
@@ -33,13 +38,46 @@ export default function NotificationsScreen() {
     if (result.error) setError(result.error); else { setItems((current) => current.map((item) => ({ ...item, read_at: new Date().toISOString() }))); setUnread(0); }
   }
 
-  return <SafeAreaView edges={['top']} style={styles.screen}><ScrollView contentContainerStyle={styles.content}>
-    <View style={styles.header}><View><Text style={styles.eyebrow}>YOUR UPDATES</Text><Text style={styles.title}>Notifications</Text><Text style={styles.sub}>{unread ? `${unread} unread` : 'You are all caught up.'}</Text></View><Pressable accessibilityRole="button" onPress={() => router.push('/(app)/notification-preferences')} style={styles.settings}><Text style={styles.action}>Preferences</Text></Pressable></View>
-    {unread > 0 ? <Pressable accessibilityRole="button" onPress={() => void markAll()} style={styles.markAll}><Text style={styles.action}>Mark all as read</Text></Pressable> : null}
-    {loading ? <View style={styles.state}><ActivityIndicator color="#176b5b" /><Text style={styles.muted}>Loading your notification history…</Text></View> : error ? <View style={styles.state}><Text style={styles.problem}>{error}</Text><Pressable accessibilityRole="button" onPress={() => void load()}><Text style={styles.action}>Try again</Text></Pressable></View> : items.length ? items.map((item) => <Pressable key={item.id} accessibilityRole="button" onPress={() => void open(item)} style={[styles.card, !item.read_at && styles.unread]}>
-      <View style={styles.cardTop}><Text style={styles.cardTitle}>{item.title ?? 'Warranty reminder'}</Text><Text style={styles.date}>{new Date(item.sent_at ?? item.scheduled_at).toLocaleString()}</Text></View><Text style={styles.meta}>{item.reminder_type.replaceAll('_', ' ')}</Text><Text style={styles.body}>{item.body ?? `Warranty reminder · ${item.reminder_type.replaceAll('_', ' ')}`}</Text><Text style={styles.meta}>{item.channels.some((channel) => channel === 'native_push' || channel === 'web_push') ? 'Sent to push provider' : 'In-app notification'}</Text>
-    </Pressable>) : <View style={styles.empty}><Text style={styles.emptyTitle}>No notifications yet</Text><Text style={styles.muted}>Warranty reminders and updates will appear here.</Text><Pressable accessibilityRole="button" onPress={() => router.push('/(app)/notification-preferences')} style={styles.button}><Text style={styles.buttonText}>Set preferences</Text></Pressable></View>}
-  </ScrollView></SafeAreaView>;
+  return <ScrollScreen maxWidth={850}>
+    <PageHeader eyebrow="Account" title="Notifications" subtitle={unread ? `${unread} unread` : 'You are all caught up.'}
+      actions={<>
+        {unread > 0 ? <Button variant="ghost" icon="checkmark-done" label="Mark all as read" onPress={() => void markAll()} /> : null}
+        <Button variant="secondary" icon="options-outline" label="Preferences" onPress={() => router.push('/(app)/notification-preferences')} />
+      </>} />
+    {loading ? <SkeletonList rows={4} label="Loading your notification history" />
+      : error ? <Card><StateView kind="error" title="Notifications unavailable" message={error} actionLabel="Try again" onAction={() => void load()} /></Card>
+      : items.length ? <View style={styles.list}>{items.map((item) => {
+        const pushed = item.channels.some((channel) => channel === 'native_push' || channel === 'web_push');
+        const reminder = item.reminder_type.replaceAll('_', ' ');
+        return <Pressable key={item.id} accessibilityRole="button" accessibilityLabel={`${item.read_at ? '' : 'Unread. '}${item.title ?? 'Warranty reminder'}`} onPress={() => void open(item)}
+          style={(state) => { const hovered = (state as { hovered?: boolean }).hovered; return [styles.card, webTransition, { backgroundColor: colors.surface, borderColor: hovered || state.pressed ? colors.borderStrong : colors.border }]; }}>
+          <View style={[styles.icon, { backgroundColor: item.read_at ? colors.surfaceMuted : colors.primarySoft }]}><Icon name={item.read_at ? 'notifications-outline' : 'notifications'} size={18} color={item.read_at ? colors.textMuted : colors.primary} /></View>
+          <View style={styles.copy}>
+            <View style={styles.cardTop}>
+              <Text numberOfLines={2} style={[type.label, styles.flex, { color: colors.text, fontWeight: item.read_at ? '600' : '700' }]}>{item.title ?? 'Warranty reminder'}</Text>
+              {!item.read_at ? <View style={[styles.dot, { backgroundColor: colors.primary }]} /> : null}
+            </View>
+            <Text style={[type.body, { color: colors.textMuted, marginTop: 2 }]}>{item.body ?? `Warranty reminder · ${reminder}`}</Text>
+            <View style={styles.meta}>
+              <Text style={[type.caption, { color: colors.textSubtle }]}>{regional.formatDateTime(item.sent_at ?? item.scheduled_at)}</Text>
+              <Badge label={reminder.charAt(0).toUpperCase() + reminder.slice(1)} tone="neutral" />
+              <Badge label={pushed ? 'Sent to push provider' : 'In-app'} tone={pushed ? 'info' : 'neutral'} icon={pushed ? 'phone-portrait-outline' : 'albums-outline'} />
+            </View>
+          </View>
+        </Pressable>;
+      })}</View>
+      : <Card><StateView kind="empty" icon="notifications-off-outline" title="No notifications yet" message="Warranty reminders and updates will appear here." actionLabel="Set preferences" onAction={() => router.push('/(app)/notification-preferences')} /></Card>}
+    {!loading && !error && items.length ? <Notice tone="info" message="Tap a reminder to open its warranty. Opening a notification marks it as read." /> : null}
+  </ScrollScreen>;
 }
 
-const styles = StyleSheet.create({ screen: { flex: 1, backgroundColor: '#f5f7f3' }, content: { width: '100%', maxWidth: 850, alignSelf: 'center', paddingHorizontal: 20, paddingBottom: 40 }, header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingTop: 20, paddingBottom: 20 }, eyebrow: { color: '#688177', fontSize: 10, fontWeight: '800', letterSpacing: 1.6 }, title: { color: '#20332a', fontSize: 28, fontWeight: '700', marginTop: 5 }, sub: { color: '#748179', fontSize: 12, marginTop: 4 }, settings: { padding: 12 }, action: { color: '#176b5b', fontSize: 12, fontWeight: '700' }, markAll: { alignSelf: 'flex-end', padding: 10 }, card: { padding: 16, marginBottom: 9, borderRadius: 15, backgroundColor: '#fff', borderWidth: 1, borderColor: '#e7ede8' }, unread: { borderLeftWidth: 4, borderLeftColor: '#176b5b' }, cardTop: { flexDirection: 'row', justifyContent: 'space-between', gap: 12 }, cardTitle: { flex: 1, color: '#304238', fontSize: 14, fontWeight: '700' }, date: { color: '#839088', fontSize: 10 }, body: { color: '#66756c', fontSize: 12, lineHeight: 18, marginTop: 7 }, meta: { color: '#829087', fontSize: 10, marginTop: 9, textTransform: 'capitalize' }, state: { minHeight: 180, justifyContent: 'center', alignItems: 'center', gap: 12 }, empty: { alignItems: 'center', padding: 30, marginTop: 18, backgroundColor: '#fff', borderRadius: 16 }, emptyTitle: { color: '#304238', fontSize: 17, fontWeight: '700', marginBottom: 7 }, muted: { color: '#79877f', fontSize: 12, textAlign: 'center' }, problem: { color: '#a44c40', fontSize: 12, textAlign: 'center' }, button: { marginTop: 18, paddingHorizontal: 18, paddingVertical: 12, backgroundColor: '#176b5b', borderRadius: 12 }, buttonText: { color: '#fff', fontWeight: '700', fontSize: 12 } });
+const styles = StyleSheet.create({
+  flex: { flex: 1, minWidth: 0 },
+  list: { gap: space.sm, marginBottom: space.lg },
+  card: { flexDirection: 'row', gap: space.md, padding: space.lg, borderRadius: radius.lg, borderWidth: 1 },
+  icon: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center' },
+  copy: { flex: 1, minWidth: 0 },
+  cardTop: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
+  dot: { width: 8, height: 8, borderRadius: 4 },
+  meta: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: space.sm, marginTop: space.sm },
+});

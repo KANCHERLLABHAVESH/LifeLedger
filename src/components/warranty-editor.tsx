@@ -1,11 +1,19 @@
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, View, KeyboardAvoidingView, Platform } from 'react-native';
 import { listDocuments, type DocumentRecord } from '@/lib/supabase/services/documents';
 import { listProducts, type ProductRecord } from '@/lib/supabase/services/products';
 import { createWarranty, updateWarranty, type WarrantyRecord } from '@/lib/supabase/services/warranties';
 import { calculateExpiryDate, isValidDateOnly } from '@/lib/warranties/logic';
+import { useAppTheme } from '@/lib/settings/theme';
+import { useRegionalSettings } from '@/lib/settings/regional';
+import { layout, radius, space, type as typeScale } from '@/lib/ui/tokens';
+import { BackButton, Button, Card, Chip, ChipRow, Field as UiField, Icon, Notice, PageHeader, usePageLayout } from './ui';
+import { SafeAreaView } from 'react-native-safe-area-context';
 
 export default function WarrantyEditor({ initial, productId, onSaved, onCancel }: { initial?: WarrantyRecord; productId?: string; onSaved: (w: WarrantyRecord) => void; onCancel: () => void }) {
+  const { colors } = useAppTheme();
+  const regional = useRegionalSettings();
+  const { contentStyle } = usePageLayout(layout.formMaxWidth);
   const [products, setProducts] = useState<ProductRecord[]>([]); const [docs, setDocs] = useState<DocumentRecord[]>([]);
   const [selectedProduct, setSelectedProduct] = useState(initial?.product_id ?? productId ?? ''); const [documentId, setDocumentId] = useState<string | null>(initial?.document_id ?? null);
   const [provider, setProvider] = useState(initial?.provider_name ?? ''); const [type, setType] = useState<WarrantyRecord['warranty_type']>(initial?.warranty_type ?? 'manufacturer');
@@ -31,22 +39,56 @@ export default function WarrantyEditor({ initial, productId, onSaved, onCancel }
     catch (cause) { setError(cause instanceof Error ? cause.message : 'Warranty could not be saved.'); }
     finally { setBusy(false); }
   }
-  return <ScrollView contentContainerStyle={s.content} keyboardShouldPersistTaps="handled">
-    <Text style={s.eyebrow}>{initial ? 'EDIT WARRANTY' : 'NEW WARRANTY'}</Text><Text style={s.title}>{initial ? 'Update coverage' : 'Add warranty'}</Text>
-    <View style={s.card}>
-      <Text style={s.label}>PRODUCT *</Text><ScrollView horizontal contentContainerStyle={s.row}>{products.map(p => <Choice key={p.id} label={p.product_name} selected={selectedProduct === p.id} onPress={() => setSelectedProduct(p.id)} />)}</ScrollView>
-      <Field label="PROVIDER / MANUFACTURER" value={provider} set={setProvider} placeholder="Provider name" />
-      <Text style={s.label}>WARRANTY TYPE</Text><View style={s.row}>{(['manufacturer', 'extended', 'additional'] as const).map(t => <Choice key={t} label={t[0].toUpperCase() + t.slice(1)} selected={type === t} onPress={() => setType(t)} />)}</View>
-      <Field label="START DATE" value={start} set={setStart} placeholder="YYYY-MM-DD" />
-      <Text style={s.label}>EXPIRY ENTRY</Text><View style={s.row}><Choice label="By duration" selected={!manual} onPress={() => setManual(false)} /><Choice label="Manual expiry" selected={manual} onPress={() => setManual(true)} /></View>
-      {!manual && <><Field label="DURATION" value={duration} set={setDuration} placeholder="e.g. 2" /><View style={s.row}><Choice label="Months" selected={unit === 'months'} onPress={() => setUnit('months')} /><Choice label="Years" selected={unit === 'years'} onPress={() => setUnit('years')} /></View><Text style={s.hint}>Calculated expiry: {computedExpiry ?? 'Enter a valid start date and duration'}</Text></>}
-      {manual && <Field label="EXPIRY DATE" value={expiry} set={setExpiry} placeholder="YYYY-MM-DD" />}
-      <Text style={s.label}>WARRANTY DOCUMENT (OPTIONAL)</Text><ScrollView horizontal contentContainerStyle={s.row}><Choice label="None" selected={!documentId} onPress={() => setDocumentId(null)} />{docs.filter(d => d.document_type === 'warranty' || d.id === documentId).map(d => <Choice key={d.id} label={d.title} selected={documentId === d.id} onPress={() => setDocumentId(d.id)} />)}</ScrollView>
-      <Field label="WARRANTY TERMS" value={terms} set={setTerms} placeholder="Coverage terms" multiline /><Field label="NOTES" value={notes} set={setNotes} placeholder="Additional details" multiline />
-    </View>
-    {error ? <Text accessibilityRole="alert" style={s.error}>{error}</Text> : null}<Pressable disabled={busy} onPress={() => void save()} style={s.primary}>{busy ? <ActivityIndicator color="white" /> : <Text style={s.primaryText}>{initial ? 'Save changes' : 'Add warranty'}</Text>}</Pressable><Pressable onPress={onCancel} style={s.cancel}><Text style={s.cancelText}>Cancel</Text></Pressable>
-  </ScrollView>;
+  const warrantyDocs = docs.filter(d => d.document_type === 'warranty' || d.id === documentId);
+  return <SafeAreaView edges={['top']} style={[styles.flex, { backgroundColor: colors.background }]}><KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.flex}><ScrollView contentContainerStyle={contentStyle} keyboardShouldPersistTaps="handled">
+    <BackButton label="Back" onPress={onCancel} />
+    <PageHeader eyebrow={initial ? 'Edit warranty' : 'New warranty'} title={initial ? 'Update coverage' : 'Add warranty'} subtitle="Track coverage and get reminded before it ends." />
+    <Card style={styles.section}>
+      <Text style={[typeScale.heading, { color: colors.text }]}>Product *</Text>
+      {products.length ? <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}>{products.map(p => <Chip role="radio" key={p.id} icon="cube-outline" label={p.product_name} selected={selectedProduct === p.id} onPress={() => setSelectedProduct(p.id)} />)}</ScrollView>
+        : <Text style={[typeScale.caption, { color: colors.textMuted, marginTop: space.sm }]}>Register a product first; warranties are attached to products.</Text>}
+      <Field label="Provider / manufacturer" value={provider} set={setProvider} placeholder="Provider name" />
+      <ChipRow label="Warranty type">{(['manufacturer', 'extended', 'additional'] as const).map(t => <Chip role="radio" key={t} label={t[0].toUpperCase() + t.slice(1)} selected={type === t} onPress={() => setType(t)} />)}</ChipRow>
+    </Card>
+    <Card style={styles.section}>
+      <Text style={[typeScale.heading, { color: colors.text }]}>Coverage period</Text>
+      <Field label="Start date" value={start} set={setStart} placeholder="YYYY-MM-DD" />
+      <ChipRow label="Expiry entry"><Chip role="radio" icon="calculator-outline" label="By duration" selected={!manual} onPress={() => setManual(false)} /><Chip role="radio" icon="calendar-outline" label="Manual expiry" selected={manual} onPress={() => setManual(true)} /></ChipRow>
+      {!manual && <>
+        <View style={styles.row}>
+          <Field half label="Duration" value={duration} set={setDuration} placeholder="e.g. 2" numeric />
+          <View style={[styles.half, styles.unit]}><Chip role="radio" label="Months" selected={unit === 'months'} onPress={() => setUnit('months')} /><Chip role="radio" label="Years" selected={unit === 'years'} onPress={() => setUnit('years')} /></View>
+        </View>
+        <View style={[styles.computed, { backgroundColor: computedExpiry ? colors.primarySoft : colors.surfaceMuted }]}>
+          <Icon name={computedExpiry ? 'calendar' : 'calendar-outline'} size={18} color={computedExpiry ? colors.primary : colors.textMuted} />
+          <Text style={[typeScale.label, { color: computedExpiry ? colors.primary : colors.textMuted, flex: 1 }]}>Calculated expiry: {computedExpiry ? regional.formatDate(computedExpiry) : 'Enter a valid start date and duration'}</Text>
+        </View>
+      </>}
+      {manual && <Field label="Expiry date" value={expiry} set={setExpiry} placeholder="YYYY-MM-DD" />}
+    </Card>
+    <Card style={styles.section}>
+      <Text style={[typeScale.heading, { color: colors.text }]}>Documents and terms</Text>
+      <Text style={[typeScale.caption, styles.label, { color: colors.textMuted }]}>Warranty document (optional)</Text>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}><Chip role="radio" label="None" selected={!documentId} onPress={() => setDocumentId(null)} />{warrantyDocs.map(d => <Chip role="radio" key={d.id} icon="document-text-outline" label={d.title} selected={documentId === d.id} onPress={() => setDocumentId(d.id)} />)}</ScrollView>
+      {!warrantyDocs.length ? <Text style={[typeScale.caption, { color: colors.textSubtle, marginTop: space.xs }]}>Upload a document with the Warranty category to link it here.</Text> : null}
+      <Field label="Warranty terms" value={terms} set={setTerms} placeholder="Coverage terms" multiline />
+      <Field label="Notes" value={notes} set={setNotes} placeholder="Additional details" multiline />
+    </Card>
+    {error ? <Notice tone="danger" message={error} /> : null}
+    <View style={styles.actions}><Button variant="secondary" label="Cancel" disabled={busy} onPress={onCancel} /><Button icon="checkmark" label={initial ? 'Save changes' : 'Add warranty'} busy={busy} onPress={() => void save()} /></View>
+  </ScrollView></KeyboardAvoidingView></SafeAreaView>;
 }
-function Field({ label, value, set, placeholder, multiline }: { label: string; value: string; set: (x: string) => void; placeholder: string; multiline?: boolean }) { return <><Text style={s.label}>{label}</Text><TextInput accessibilityLabel={label} value={value} onChangeText={set} placeholder={placeholder} multiline={multiline} style={[s.input, multiline && { minHeight: 80 }]} /></>; }
-function Choice({ label, selected, onPress }: { label: string; selected: boolean; onPress: () => void }) { return <Pressable accessibilityRole="button" accessibilityState={{ selected }} onPress={onPress} style={[s.choice, selected && s.choiceOn]}><Text style={{ color: selected ? '#176b5b' : '#66756d', fontSize: 12 }}>{label}</Text></Pressable>; }
-const s = StyleSheet.create({ content: { padding: 20, paddingBottom: 40, width: '100%', maxWidth: 760, alignSelf: 'center' }, eyebrow: { color: '#668277', fontSize: 10, letterSpacing: 1.8, fontWeight: '800' }, title: { fontSize: 27, fontWeight: '700', color: '#20332a', marginVertical: 12 }, card: { backgroundColor: '#fff', borderRadius: 17, padding: 16, borderWidth: 1, borderColor: '#e9eeea' }, label: { marginTop: 13, marginBottom: 7, color: '#6b7c72', fontSize: 10, letterSpacing: 1.1, fontWeight: '800' }, input: { minHeight: 46, borderRadius: 12, borderWidth: 1, borderColor: '#e2e9e3', backgroundColor: '#fbfcfa', paddingHorizontal: 12, paddingVertical: 10, color: '#27372f' }, row: { flexDirection: 'row', gap: 8, alignItems: 'center' }, choice: { padding: 10, borderRadius: 10, backgroundColor: '#f1f4f1' }, choiceOn: { backgroundColor: '#dcebe2' }, hint: { color: '#63746b', marginTop: 9 }, error: { color: '#ac3f32', backgroundColor: '#fff1ed', padding: 12, borderRadius: 12, marginTop: 12 }, primary: { minHeight: 52, alignItems: 'center', justifyContent: 'center', backgroundColor: '#176b5b', borderRadius: 14, marginTop: 15 }, primaryText: { color: '#fff', fontWeight: '700' }, cancel: { minHeight: 45, justifyContent: 'center', alignItems: 'center' }, cancelText: { color: '#718078' } });
+function Field({ label, value, set, placeholder, multiline, half, numeric }: { label: string; value: string; set: (x: string) => void; placeholder: string; multiline?: boolean; half?: boolean; numeric?: boolean }) {
+  return <UiField style={half ? styles.half : undefined} label={label} value={value} onChangeText={set} placeholder={placeholder} multiline={multiline} keyboardType={numeric ? 'number-pad' : 'default'} />;
+}
+const styles = StyleSheet.create({
+  flex: { flex: 1 },
+  section: { marginBottom: space.lg },
+  row: { flexDirection: 'row', flexWrap: 'wrap', columnGap: space.md, alignItems: 'flex-end' },
+  half: { flex: 1, minWidth: 150 },
+  unit: { flexDirection: 'row', gap: space.sm, minHeight: 46, alignItems: 'center' },
+  label: { fontWeight: '700', marginTop: space.md, marginBottom: space.xs },
+  chips: { gap: space.sm, marginTop: space.sm },
+  computed: { flexDirection: 'row', alignItems: 'center', gap: space.sm, padding: space.md, borderRadius: radius.md, marginTop: space.md },
+  actions: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: space.sm },
+});

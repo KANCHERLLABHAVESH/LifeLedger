@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { registerDeviceToken, removeDeviceToken, listNotifications } from '../notifications';
+import { buildPreferenceUpdate, registerDeviceToken, shouldRecordDeviceTimeZone, removeDeviceToken, listNotifications } from '../notifications';
 
 const mockGetUser = jest.fn<(...args: unknown[]) => Promise<any>>();
 const mockFrom = jest.fn<(...args: unknown[]) => any>();
@@ -48,5 +48,20 @@ describe('notification data services', () => {
     await expect(removeDeviceToken('expo-token')).resolves.toMatchObject({ data: true, error: null });
     expect(mockRpc).toHaveBeenCalledWith('remove_device_token', { p_token: 'expo-token' });
     expect(calls.filter((call) => call.table === 'device_tokens')).toEqual([]);
+  });
+});
+
+describe('notification preference updates', () => {
+  it('always keeps in-app history and sends an explicit time zone unchanged', () => {
+    expect(buildPreferenceUpdate({ notification_channels: ['web_push'] })).toEqual({ notification_channels: ['in_app', 'web_push'] });
+    expect(buildPreferenceUpdate({ timezone: 'Europe/London' })).toEqual({ timezone: 'Europe/London' });
+    expect(buildPreferenceUpdate({ timezone: 'Not/AZone' })).toEqual({});
+  });
+
+  it('records the device time zone only while none is saved, never over a manual choice', () => {
+    expect(shouldRecordDeviceTimeZone({ enabled: true }, null, 'Asia/Kolkata')).toBe(true);
+    expect(shouldRecordDeviceTimeZone({ enabled: true }, 'Europe/London', 'Asia/Kolkata')).toBe(false);
+    expect(shouldRecordDeviceTimeZone({ timezone: 'UTC' }, null, 'Asia/Kolkata')).toBe(false);
+    expect(shouldRecordDeviceTimeZone({ enabled: true }, null, 'Not/AZone')).toBe(false);
   });
 });

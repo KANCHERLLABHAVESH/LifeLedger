@@ -8,7 +8,7 @@ export type ExtractionDocumentAccess = {
 
 export function invoiceExtractionAccessError(document: ExtractionDocumentAccess | null, userId: string, documentId: string): string | null {
   if (!document || document.id !== documentId || document.user_id !== userId) return 'Document not found.';
-  if (!['invoice', 'receipt'].includes(document.document_type)) return 'AI extraction is available for invoices and receipts.';
+  if (!['invoice', 'receipt'].includes(document.document_type)) return 'Invoice extraction is available for invoices and receipts.';
   if (document.extraction_status !== 'complete' || !document.extracted_text?.trim()) return 'Complete OCR before requesting invoice extraction.';
   return null;
 }

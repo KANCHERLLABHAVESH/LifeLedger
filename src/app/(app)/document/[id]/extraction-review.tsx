@@ -1,17 +1,20 @@
 import { router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { BackButton, Badge, Button, Card, Notice, PageHeader, Screen, ScrollScreen, StateView } from '../../../../components/ui';
+import { radius, space, type } from '@/lib/ui/tokens';
 import { validateInvoiceExtraction, type EvidenceValue, type InvoiceExtraction, type ProductExtraction, isLowConfidence } from '@/lib/ai-extraction/schema';
 import { cancelInvoiceExtraction, confirmInvoiceExtraction } from '@/lib/supabase/services/ai-extraction';
 import { getDocument } from '@/lib/supabase/services/documents';
 import { showMessage } from '@/lib/platform/feedback';
+import { useAppTheme } from '@/lib/settings/theme';
 
 type ValueField = EvidenceValue<string | number | boolean>;
 const isAmount = (key: string) => ['subtotal', 'tax_amount', 'discount', 'total_amount', 'quantity', 'unit_price', 'product_total', 'warranty_duration'].includes(key);
 const isDate = (key: string) => key.endsWith('_date');
 
 export default function ExtractionReviewScreen() {
+  const { colors } = useAppTheme();
   const { id } = useLocalSearchParams<{ id: string }>();
   const [value, setValue] = useState<InvoiceExtraction | null>(null);
   const [loading, setLoading] = useState(true);
@@ -64,6 +67,9 @@ export default function ExtractionReviewScreen() {
   }
   async function confirm() {
     if (!id || !value || busy) return;
+    // The confirmation RPC skips products without a name, which would silently drop their details and warranty.
+    const unnamed = value.products.findIndex(product => !String(product.product_name.value ?? '').trim() && Object.values(product).some(field => field.value !== null && field.value !== ''));
+    if (unnamed !== -1) { setError(`Enter a name for product ${unnamed + 1}, or remove it. Unnamed products are not saved.`); return; }
     let valid: InvoiceExtraction;
     try { valid = validateInvoiceExtraction(numbersFromDrafts(value)); }
     catch (cause) { setError(cause instanceof Error ? cause.message : 'Check the entered values.'); return; }
@@ -75,33 +81,49 @@ export default function ExtractionReviewScreen() {
     router.replace(`/(app)/document/${id}`);
   }
 
-  if (loading) return <SafeAreaView style={styles.center}><ActivityIndicator color="#176b5b" /><Text style={styles.muted}>Loading extraction…</Text></SafeAreaView>;
-  if (!value) return <SafeAreaView style={styles.center}><Text style={styles.title}>Review unavailable</Text><Text style={styles.muted}>{error}</Text><Pressable onPress={() => router.back()} style={styles.primary}><Text style={styles.primaryText}>Back to document</Text></Pressable></SafeAreaView>;
+  if (loading) return <Screen><StateView kind="loading" message="Loading extraction…" /></Screen>;
+  if (!value) return <Screen><StateView kind="error" title="Review unavailable" message={error} actionLabel="Back to document" onAction={() => router.back()} /></Screen>;
 
-  return <SafeAreaView edges={['top']} style={styles.screen}><ScrollView contentContainerStyle={styles.content}>
-    <Text style={styles.eyebrow}>INVOICE EXTRACTION</Text><Text style={styles.title}>Review before saving</Text><Text style={styles.muted}>Check every value. Blank a field to remove it. Estimates are model-generated and not calibrated. Existing product and document details are preserved.</Text>
-    <View style={styles.card}><Text style={styles.section}>Invoice details</Text>
-      {fieldInput('Merchant/store', 'merchant_name')}{fieldInput('Merchant address', 'merchant_address')}{fieldInput('Invoice number', 'invoice_number')}
-      {fieldInput('Invoice date (YYYY-MM-DD)', 'invoice_date', 'date')}{fieldInput('Purchase date (YYYY-MM-DD)', 'purchase_date', 'date')}{fieldInput('Currency (ISO code)', 'currency')}
-      {fieldInput('Subtotal', 'subtotal', 'number')}{fieldInput('Tax amount', 'tax_amount', 'number')}{fieldInput('Discount', 'discount', 'number')}{fieldInput('Total amount', 'total_amount', 'number')}
+  return <ScrollScreen maxWidth={860} keyboard>
+    <BackButton label="Back to document" onPress={() => router.back()} />
+    <PageHeader eyebrow="Invoice extraction" title="Review before saving" subtitle="Check every value before it is saved. Nothing is stored until you confirm." />
+    <Notice tone="info" message="Values were found by matching printed labels and patterns in the extracted text; anything missing or unclear was left blank. Fields marked “Check” were inferred and need your attention. Blank a field to remove it. If a warranty expiry is blank, it is calculated from the start or purchase date and the duration when you confirm. Existing product and document details are preserved." />
+    <Card style={styles.card}>
+      <Text style={[type.heading, { color: colors.text }]}>Invoice details</Text>
+      <View style={styles.grid}>
+        {fieldInput('Merchant/store', 'merchant_name')}{fieldInput('Merchant address', 'merchant_address')}{fieldInput('Invoice number', 'invoice_number')}
+        {fieldInput('Invoice date (YYYY-MM-DD)', 'invoice_date', 'date')}{fieldInput('Purchase date (YYYY-MM-DD)', 'purchase_date', 'date')}{fieldInput('Currency (ISO code)', 'currency')}
+        {fieldInput('Subtotal', 'subtotal', 'number')}{fieldInput('Tax amount', 'tax_amount', 'number')}{fieldInput('Discount', 'discount', 'number')}{fieldInput('Total amount', 'total_amount', 'number')}
+      </View>
+    </Card>
+    {value.products.map((product, index) => <Card key={`product-${index}`} style={styles.card}>
+      <View style={styles.row}>
+        <Text style={[type.heading, { color: colors.text, flex: 1 }]}>Product {index + 1}</Text>
+        <Button size="sm" variant="dangerGhost" icon="trash-outline" label="Remove" onPress={() => update('products', value.products.filter((_, i) => i !== index))} />
+      </View>
+      <View style={styles.grid}>
+        {productInput(index, 'product_name', 'Product name')}{productInput(index, 'brand', 'Brand')}{productInput(index, 'model_number', 'Model number')}{productInput(index, 'serial_number', 'Serial number')}{productInput(index, 'sku', 'SKU / product code')}
+        {productInput(index, 'quantity', 'Quantity')}{productInput(index, 'unit_price', 'Unit price')}{productInput(index, 'product_total', 'Product total')}
+      </View>
+      <View style={[styles.switchRow, { borderColor: colors.border, backgroundColor: colors.background }]}>
+        <Text style={[type.label, { color: colors.text, flex: 1 }]}>Warranty explicitly stated in source</Text>
+        <Switch accessibilityLabel="Warranty explicitly stated in source" trackColor={{ true: colors.primary, false: colors.borderStrong }} thumbColor={colors.surface} value={product.warranty_explicit.value === true} onValueChange={checked => setValue(current => {
+          if (!current) return current;
+          const products = current.products.slice();
+          const old = products[index];
+          products[index] = { ...old, warranty_explicit: { value: checked, confidence: null, evidence: null }, ...(checked ? {} : { warranty_provider: blank(), warranty_duration: blank(), warranty_duration_unit: blank(), warranty_start_date: blank(), warranty_expiry_date: blank(), warranty_terms: blank() }) };
+          return { ...current, products };
+        })} />
+      </View>
+      {product.warranty_explicit.value === true ? <View style={styles.grid}>{productInput(index, 'warranty_provider', 'Warranty provider')}{productInput(index, 'warranty_duration', 'Duration')}{productInput(index, 'warranty_duration_unit', 'Duration unit (months/years)')}{productInput(index, 'warranty_start_date', 'Warranty start date')}{productInput(index, 'warranty_expiry_date', 'Warranty expiry date')}{productInput(index, 'warranty_terms', 'Warranty terms')}</View> : null}
+    </Card>)}
+    <View style={styles.addRow}><Button variant="ghost" icon="add" label="Add product" onPress={() => update('products', [...value.products, blankProduct()])} /></View>
+    {error ? <Notice tone="danger" message={error} /> : null}
+    <View style={styles.actions}>
+      <Button variant="secondary" label="Cancel extraction" disabled={busy} onPress={() => void cancel()} />
+      <Button icon="checkmark-done" label="Confirm and save" busy={busy} onPress={() => void confirm()} />
     </View>
-    {value.products.map((product, index) => <View key={`product-${index}`} style={styles.card}>
-      <View style={styles.row}><Text style={styles.section}>Product {index + 1}</Text><Pressable accessibilityRole="button" onPress={() => update('products', value.products.filter((_, i) => i !== index))}><Text style={styles.remove}>Remove</Text></Pressable></View>
-      {productInput(index, 'product_name', 'Product name')}{productInput(index, 'brand', 'Brand')}{productInput(index, 'model_number', 'Model number')}{productInput(index, 'serial_number', 'Serial number')}{productInput(index, 'sku', 'SKU / product code')}
-      {productInput(index, 'quantity', 'Quantity')}{productInput(index, 'unit_price', 'Unit price')}{productInput(index, 'product_total', 'Product total')}
-      <View style={styles.switchRow}><Text style={styles.label}>Warranty explicitly stated in source</Text><Switch value={product.warranty_explicit.value === true} onValueChange={checked => setValue(current => {
-        if (!current) return current;
-        const products = current.products.slice();
-        const old = products[index];
-        products[index] = { ...old, warranty_explicit: { value: checked, confidence: null, evidence: null }, ...(checked ? {} : { warranty_provider: blank(), warranty_duration: blank(), warranty_duration_unit: blank(), warranty_start_date: blank(), warranty_expiry_date: blank(), warranty_terms: blank() }) };
-        return { ...current, products };
-      })} /></View>
-      {product.warranty_explicit.value === true ? <>{productInput(index, 'warranty_provider', 'Warranty provider')}{productInput(index, 'warranty_duration', 'Duration')}{productInput(index, 'warranty_duration_unit', 'Duration unit (months/years)')}{productInput(index, 'warranty_start_date', 'Warranty start date')}{productInput(index, 'warranty_expiry_date', 'Warranty expiry date')}{productInput(index, 'warranty_terms', 'Warranty terms')}</> : null}
-    </View>)}
-    <Pressable accessibilityRole="button" onPress={() => update('products', [...value.products, blankProduct()])} style={styles.secondary}><Text style={styles.secondaryText}>Add product</Text></Pressable>
-    {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
-    <View style={styles.actions}><Pressable disabled={busy} onPress={() => void cancel()} style={styles.secondary}><Text style={styles.secondaryText}>Cancel extraction</Text></Pressable><Pressable disabled={busy} onPress={() => void confirm()} style={styles.primary}>{busy ? <ActivityIndicator color="#fff" /> : <Text style={styles.primaryText}>Confirm and save</Text>}</Pressable></View>
-  </ScrollView></SafeAreaView>;
+  </ScrollScreen>;
 }
 
 function blank<T>(): EvidenceValue<T> { return { value: null, confidence: null, evidence: null }; }
@@ -129,11 +151,17 @@ function numbersFromDrafts(data: InvoiceExtraction): InvoiceExtraction {
 }
 
 function Field({ label, field, kind, onChange }: { label: string; field?: ValueField; kind: 'text' | 'number' | 'date'; onChange: (value: ValueField) => void }) {
+  const { colors } = useAppTheme();
   const current = field ?? blank<string | number>();
   const input = current.value == null ? '' : String(current.value);
   const uncertain = isLowConfidence(current);
-  return <View style={styles.field}><View style={styles.row}><Text style={styles.label}>{label}</Text><Text style={uncertain ? styles.low : styles.confidence}>{current.value == null ? 'Not found' : current.confidence == null ? 'Review' : `Model estimate ${Math.round(current.confidence * 100)}%`}</Text></View>
-    <TextInput accessibilityLabel={label} value={input} keyboardType={kind === 'number' ? 'decimal-pad' : 'default'} autoCapitalize="none" placeholder="Not provided" onChangeText={text => {
+  const status = current.value == null ? 'Not found' : current.confidence == null ? 'Review' : `${uncertain ? 'Check' : 'Found'} · ${Math.round(current.confidence * 100)}%`;
+  return <View style={styles.field}>
+    <View style={styles.row}>
+      <Text style={[type.caption, { color: colors.textMuted, fontWeight: '700', flex: 1 }]}>{label}</Text>
+      <Badge label={status} tone={current.value == null ? 'neutral' : uncertain ? 'warning' : current.confidence == null ? 'info' : 'success'} />
+    </View>
+    <TextInput placeholderTextColor={colors.textSubtle} accessibilityLabel={label} value={input} keyboardType={kind === 'number' ? 'decimal-pad' : 'default'} autoCapitalize="none" placeholder="Not provided" onChangeText={text => {
       if (kind === 'number') {
         // Keep partial input such as "1299." or "1,299" as text while typing; it is converted on confirm.
         const cleaned = text.replace(/,/g, '').trim();
@@ -143,9 +171,19 @@ function Field({ label, field, kind, onChange }: { label: string; field?: ValueF
         return;
       }
       onChange({ value: text === '' ? null : text, confidence: null, evidence: null });
-    }} style={styles.input} />
-    {current.evidence ? <Text style={styles.evidence}>Source: {current.evidence}</Text> : null}
+    }} style={[styles.input, type.body, { color: colors.text, backgroundColor: colors.inputBackground, borderColor: uncertain ? colors.warning : colors.inputBorder }]} />
+    {current.evidence ? <Text numberOfLines={3} style={[type.caption, styles.evidence, { color: colors.textSubtle }]}>Source: {current.evidence}</Text> : null}
   </View>;
 }
 
-const styles = StyleSheet.create({ screen: { flex: 1, backgroundColor: '#f5f7f3' }, content: { width: '100%', maxWidth: 820, alignSelf: 'center', padding: 20, paddingBottom: 48 }, center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24, gap: 12, backgroundColor: '#f5f7f3' }, eyebrow: { color: '#718078', fontSize: 10, fontWeight: '800', letterSpacing: 1.8 }, title: { marginTop: 8, color: '#23372d', fontSize: 25, fontWeight: '700' }, muted: { marginTop: 8, color: '#75847b', fontSize: 13, lineHeight: 20 }, card: { marginTop: 16, padding: 16, backgroundColor: '#fff', borderRadius: 17, borderWidth: 1, borderColor: '#ebefeb' }, section: { color: '#2b3e33', fontSize: 17, fontWeight: '700', marginBottom: 8 }, field: { marginTop: 12 }, row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 }, label: { color: '#718078', fontSize: 12, fontWeight: '700' }, confidence: { color: '#40806b', fontSize: 10, fontWeight: '700' }, low: { color: '#a96b28', fontSize: 10, fontWeight: '700' }, input: { minHeight: 44, marginTop: 6, paddingHorizontal: 12, borderRadius: 10, borderWidth: 1, borderColor: '#dfe7e0', color: '#26392f', backgroundColor: '#fbfcfa' }, evidence: { marginTop: 4, color: '#89948d', fontSize: 11, lineHeight: 16 }, switchRow: { marginTop: 14, paddingVertical: 8, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }, remove: { color: '#a94437', fontSize: 12, fontWeight: '700' }, actions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 10, marginTop: 18 }, primary: { minHeight: 46, paddingHorizontal: 16, borderRadius: 12, backgroundColor: '#176b5b', alignItems: 'center', justifyContent: 'center' }, primaryText: { color: '#fff', fontWeight: '700', fontSize: 13 }, secondary: { minHeight: 44, paddingHorizontal: 14, borderRadius: 12, backgroundColor: '#e5eee8', alignItems: 'center', justifyContent: 'center' }, secondaryText: { color: '#176b5b', fontWeight: '700', fontSize: 12 }, error: { marginTop: 14, color: '#a94437', fontSize: 13 } });
+const styles = StyleSheet.create({
+  card: { marginTop: space.lg },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', columnGap: space.md },
+  field: { flexGrow: 1, flexBasis: 240, minWidth: 0, marginTop: space.md },
+  row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: space.sm },
+  input: { minHeight: 44, marginTop: space.xs, paddingHorizontal: space.md, borderRadius: radius.md, borderWidth: 1 },
+  evidence: { marginTop: space.xs },
+  switchRow: { marginTop: space.lg, padding: space.md, flexDirection: 'row', alignItems: 'center', gap: space.md, borderRadius: radius.md, borderWidth: 1 },
+  addRow: { flexDirection: 'row', marginVertical: space.lg },
+  actions: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: space.sm, marginTop: space.sm },
+});

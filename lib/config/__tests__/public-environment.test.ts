@@ -1,8 +1,19 @@
 import { describe, expect, it } from '@jest/globals';
-import { validatePublicEnvironment } from '../public-environment';
+import { normalizeSupabaseUrl, validatePublicEnvironment } from '../public-environment';
 
 describe('public environment validation', () => {
   const required = { supabaseUrl: 'https://lifeledger.example.supabase.co', supabasePublishableKey: 'sb_publishable_placeholder' };
+
+  it('normalises a Supabase URL copied with an API path (regression: /rest/v1/ in .env broke every request)', () => {
+    expect(normalizeSupabaseUrl('https://abc.supabase.co/rest/v1/')).toBe('https://abc.supabase.co');
+    expect(normalizeSupabaseUrl('https://abc.supabase.co/rest/v1')).toBe('https://abc.supabase.co');
+    expect(normalizeSupabaseUrl('https://abc.supabase.co/auth/v1/')).toBe('https://abc.supabase.co');
+    expect(normalizeSupabaseUrl('https://abc.supabase.co/')).toBe('https://abc.supabase.co');
+    expect(normalizeSupabaseUrl('https://abc.supabase.co')).toBe('https://abc.supabase.co');
+    expect(normalizeSupabaseUrl('http://localhost:54321')).toBe('http://localhost:54321');
+    expect(normalizeSupabaseUrl('https://proxy.example.com/supabase/')).toBe('https://proxy.example.com/supabase');
+    expect(validatePublicEnvironment({ ...required, supabaseUrl: 'https://abc.supabase.co/rest/v1/' }).environment?.supabaseUrl).toBe('https://abc.supabase.co');
+  });
 
   it('reports missing required settings with a safe message', () => {
     const result = validatePublicEnvironment({});

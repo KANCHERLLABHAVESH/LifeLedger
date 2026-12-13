@@ -45,6 +45,22 @@ alter table public.notification_logs
   add column receipt_check_at timestamptz,
   add column receipt_check_attempts integer not null default 0;
 
+-- Replace the original status check (scheduled/sent/failed/cancelled) whatever it is named, so the
+-- new 'processing' state can never be blocked by a differently named legacy constraint.
+-- Matches only check constraints on the status column (word match; reminder_type is unaffected).
+do $$
+declare constraint_row record;
+begin
+  for constraint_row in
+    select conname from pg_constraint
+    where conrelid = 'public.notification_logs'::regclass
+      and contype = 'c'
+      and pg_get_constraintdef(oid) ~ '\mstatus\M'
+  loop
+    execute format('alter table public.notification_logs drop constraint %I', constraint_row.conname);
+  end loop;
+end $$;
+
 alter table public.notification_logs
   drop constraint if exists notification_logs_status_check,
   add constraint notification_logs_status_check check (status in ('scheduled', 'processing', 'sent', 'failed', 'cancelled')),

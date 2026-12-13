@@ -27,9 +27,23 @@ function validHttpsOrLocalUrl(value: string): boolean {
   } catch { return false; }
 }
 
+/**
+ * supabase-js expects the project URL (https://<ref>.supabase.co) and appends /auth/v1, /rest/v1 and so on
+ * itself. A URL copied from the API settings often ends in one of those paths; using it as-is sends every
+ * request to e.g. /rest/v1/auth/v1/user, which fails. Strip a trailing API path and trailing slashes.
+ */
+export function normalizeSupabaseUrl(value: string): string {
+  try {
+    const url = new URL(value);
+    const path = url.pathname.replace(/\/+$/, '').replace(/\/(rest|auth|storage|functions|realtime)\/v1$/, '');
+    return `${url.origin}${path}`;
+  } catch { return value; }
+}
+
 /** Validate only the intentionally public client configuration; never reads private values. */
 export function validatePublicEnvironment(input: PublicEnvironmentInput): PublicEnvironmentResult {
-  const supabaseUrl = readRequired(input.supabaseUrl);
+  const rawSupabaseUrl = readRequired(input.supabaseUrl);
+  const supabaseUrl = rawSupabaseUrl ? normalizeSupabaseUrl(rawSupabaseUrl) : null;
   const supabasePublishableKey = readRequired(input.supabasePublishableKey);
   const webPushVapidPublicKey = readRequired(input.webPushVapidPublicKey);
   const webUrl = readRequired(input.webUrl);

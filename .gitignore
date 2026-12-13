@@ -69,7 +69,6 @@ web_modules/
 # dotenv environment variable files
 .env
 .env.*
-!.env.example
 
 # parcel-bundler cache (https://parceljs.org/)
 .cache
@@ -162,3 +161,6 @@ vite.config.ts.timestamp-*
 
 expo-env.d.ts
 # @end expo-cli
+
+# Browser OCR engine files, copied from node_modules by `npm run ocr:web-assets`
+public/ocr/

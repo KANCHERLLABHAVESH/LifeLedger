@@ -1,6 +1,7 @@
 import { supabase, supabaseConfigError } from '../client';
 import type { Tables } from '../database.types';
 import type { ServiceResult } from '../errors';
+import { isValidTimeZone, normalizeChannels } from '@/lib/notifications/scheduler';
 
 export type NotificationPreference = Tables<'notification_preferences'>;
 export type NotificationLog = Tables<'notification_logs'>;
@@ -20,11 +21,40 @@ export async function getNotificationPreferences(): Promise<ServiceResult<Notifi
   return error ? fail(error.message) : data ? { data, error: null } : fail('Notification preferences are not available.');
 }
 
-export async function updateNotificationPreferences(input: Pick<NotificationPreference, 'enabled' | 'warranty_reminders_enabled' | 'reminder_days' | 'expired_follow_up_days' | 'notification_channels'>): Promise<ServiceResult<NotificationPreference>> {
+export type NotificationPreferenceUpdate = Partial<Pick<NotificationPreference, 'enabled' | 'warranty_reminders_enabled' | 'reminder_days' | 'expired_follow_up_days' | 'notification_channels' | 'timezone'>>;
+
+/**
+ * Sends only user-editable fields and always keeps in-app history. A time zone chosen explicitly
+ * (for example in Settings) is sent as-is and is never replaced by the device zone.
+ */
+export function buildPreferenceUpdate(input: NotificationPreferenceUpdate): NotificationPreferenceUpdate {
+  const update: NotificationPreferenceUpdate = { ...input };
+  if (input.notification_channels) update.notification_channels = normalizeChannels(input.notification_channels);
+  if (update.timezone !== undefined && update.timezone !== null && !isValidTimeZone(update.timezone)) delete update.timezone;
+  return update;
+}
+
+/** The device zone is recorded only while no zone is saved, so a manual choice is never overwritten. */
+export function shouldRecordDeviceTimeZone(input: NotificationPreferenceUpdate, savedTimeZone: string | null, deviceTimeZone: string | null): deviceTimeZone is string {
+  return input.timezone === undefined && savedTimeZone === null && isValidTimeZone(deviceTimeZone);
+}
+
+export function currentDeviceTimeZone(): string | null {
+  try { return Intl.DateTimeFormat().resolvedOptions().timeZone ?? null; } catch { return null; }
+}
+
+export async function updateNotificationPreferences(input: NotificationPreferenceUpdate): Promise<ServiceResult<NotificationPreference>> {
   if (supabaseConfigError) return fail(supabaseConfigError);
   const user = await currentUser(); if (!user.id) return fail(user.error!);
-  const { data, error } = await supabase.from('notification_preferences').update(input).eq('user_id', user.id).select('*').single();
-  return error ? fail(error.message) : { data, error: null };
+  const { data, error } = await supabase.from('notification_preferences').update(buildPreferenceUpdate(input)).eq('user_id', user.id).select('*').single();
+  if (error) return fail(error.message);
+  const deviceZone = currentDeviceTimeZone();
+  if (shouldRecordDeviceTimeZone(input, data.timezone ?? null, deviceZone)) {
+    // Conditional on "still null" so a zone saved meanwhile (another device, Settings) is kept.
+    const filled = await supabase.from('notification_preferences').update({ timezone: deviceZone }).eq('user_id', user.id).is('timezone', null).select('*').maybeSingle();
+    if (!filled.error && filled.data) return { data: filled.data, error: null };
+  }
+  return { data, error: null };
 }
 
 export async function listNotifications(limit = 50): Promise<ServiceResult<NotificationLog[]>> {

@@ -2,9 +2,13 @@ import { File } from 'expo-file-system';
 import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
 import { useRef, useState } from 'react';
-import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
+import { Image, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { createDocumentWithFile, updateDocument, validateDocumentFile, type DocumentRecord, type NewDocumentInput } from '@/lib/supabase/services/documents';
+import { useAppTheme } from '@/lib/settings/theme';
+import { documentTypeMeta } from '@/lib/ui/status';
+import { layout, radius, space, type, webTransition } from '@/lib/ui/tokens';
+import { BackButton, Button, Card, Chip, Field, Icon, Notice, PageHeader, ProgressBar, usePageLayout, type IconName } from './ui';
 
 type PickedFile = { uri: string; name: string; mimeType: string; size?: number; browserFile?: Blob };
 type Props = { initial?: DocumentRecord; onSaved: (document: DocumentRecord) => void; onCancel: () => void };
@@ -15,6 +19,8 @@ const CATEGORIES = [
   { id: 'warranty', label: 'Warranty' },
   { id: 'other', label: 'Other' },
 ] as const;
+type Stage = 'reading' | 'uploading' | 'saving' | null;
+const STAGE_LABEL: Record<Exclude<Stage, null>, string> = { reading: 'Reading the file…', uploading: 'Uploading to your private storage…', saving: 'Saving changes…' };
 
 function mimeFromName(name: string): string {
   const extension = name.split('.').pop()?.toLowerCase();
@@ -39,7 +45,9 @@ function validateForm(title: string, date: string, amount: string, pickedFile: P
 }
 
 export default function DocumentEditor({ initial, onSaved, onCancel }: Props) {
-  const { width } = useWindowDimensions();
+  const { colors } = useAppTheme();
+  const { contentStyle } = usePageLayout(layout.formMaxWidth);
+  const [stage, setStage] = useState<Stage>(null);
   const [title, setTitle] = useState(initial?.title ?? '');
   const [category, setCategory] = useState<DocumentRecord['document_type']>(initial?.document_type ?? 'invoice');
   const [merchant, setMerchant] = useState(initial?.seller_name ?? '');
@@ -113,15 +121,18 @@ export default function DocumentEditor({ initial, onSaved, onCancel }: Props) {
     try {
       let result;
       if (initial) {
+        setStage('saving');
         result = await updateDocument(initial.id, metadata);
       } else if (pickedFile) {
         if (typeof pickedFile.size === 'number' && pickedFile.size > 20 * 1024 * 1024) {
           setError('Files must be 20 MB or smaller.');
           return;
         }
+        setStage('reading');
         const content = await readPickedContent(pickedFile);
         const validation = validateDocumentFile(content, pickedFile.mimeType);
         if (validation.error) { setError(validation.error); return; }
+        setStage('uploading');
         result = await createDocumentWithFile(metadata, content, pickedFile.mimeType, pickedFile.name);
       }
       if (!result) return;
@@ -133,58 +144,72 @@ export default function DocumentEditor({ initial, onSaved, onCancel }: Props) {
     } finally {
       submitInFlight.current = false;
       setBusy(false);
+      setStage(null);
     }
   }
 
+  const isImage = pickedFile?.mimeType.startsWith('image/') ?? false;
   return (
     <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.flex}>
-      <ScrollView contentContainerStyle={[styles.content, width >= 720 && styles.wideContent]} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
-        <View style={styles.headingBlock}>
-          <Text style={styles.eyebrow}>{editing ? 'DOCUMENT DETAILS' : 'NEW DOCUMENT'}</Text>
-          <Text style={styles.heading}>{editing ? 'Make it yours.' : 'Save it for later.'}</Text>
-          <Text style={styles.subheading}>{editing ? 'Keep the details current and easy to find.' : 'Add a clear photo or PDF, then fill in what you know.'}</Text>
-        </View>
+      <ScrollView contentContainerStyle={contentStyle} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+        <BackButton label={editing ? 'Back to document' : 'Back'} onPress={onCancel} />
+        <PageHeader eyebrow={editing ? 'Edit document' : 'New document'} title={editing ? 'Document details' : 'Add a document'}
+          subtitle={editing ? 'Keep the details current and easy to find. The stored file is unchanged.' : 'Add a clear photo or PDF, then fill in what you know. Files are stored privately in your account.'} />
 
-        {!editing && <View style={styles.pickerCard}>
-          <Text style={styles.fieldLabel}>DOCUMENT FILE <Text style={styles.required}>*</Text></Text>
-          <View style={styles.pickerActions}>
-            <Pressable accessibilityRole="button" onPress={() => void runPicker(pickGallery)} style={styles.pickerButton}><Text style={styles.pickerIcon}>▧</Text><Text style={styles.pickerLabel}>Gallery</Text></Pressable>
-            <Pressable accessibilityRole="button" onPress={() => void runPicker(takePhoto)} style={styles.pickerButton}><Text style={styles.pickerIcon}>◉</Text><Text style={styles.pickerLabel}>Camera</Text></Pressable>
-            <Pressable accessibilityRole="button" onPress={() => void runPicker(pickPdf)} style={styles.pickerButton}><Text style={styles.pickerIcon}>PDF</Text><Text style={styles.pickerLabel}>Choose PDF</Text></Pressable>
-          </View>
-          <Text numberOfLines={1} style={styles.fileHint}>{pickedFile ? `${pickedFile.name}${pickedFile.size ? ` · ${(pickedFile.size / (1024 * 1024)).toFixed(1)} MB` : ''}` : 'JPG, PNG, WebP, HEIC or PDF · up to 20 MB'}</Text>
-        </View>}
+        {!editing && <Card style={styles.section}>
+          <Text style={[type.heading, { color: colors.text }]}>File <Text style={{ color: colors.danger }}>*</Text></Text>
+          {pickedFile ? <View style={[styles.preview, { borderColor: colors.border, backgroundColor: colors.background }]}>
+            {isImage ? <Image accessibilityLabel="Selected image preview" source={{ uri: pickedFile.uri }} resizeMode="cover" style={[styles.thumb, { backgroundColor: colors.surfaceMuted }]} />
+              : <View style={[styles.thumb, styles.thumbIcon, { backgroundColor: colors.primarySoft }]}><Icon name="document-text" size={28} color={colors.primary} /></View>}
+            <View style={styles.previewCopy}>
+              <Text numberOfLines={2} style={[type.label, { color: colors.text }]}>{pickedFile.name}</Text>
+              <Text style={[type.caption, { color: colors.textMuted, marginTop: 2 }]}>{isImage ? 'Image' : 'PDF'}{pickedFile.size ? ` · ${(pickedFile.size / (1024 * 1024)).toFixed(1)} MB` : ''}</Text>
+              <View style={styles.previewActions}><Button size="sm" variant="secondary" icon="swap-horizontal" label="Replace" disabled={busy} onPress={() => setPickedFile(null)} /></View>
+            </View>
+          </View> : <>
+            <View style={styles.pickerActions}>
+              <PickerTile icon="images-outline" label="Gallery" hint="Choose an image" onPress={() => void runPicker(pickGallery)} />
+              <PickerTile icon="camera-outline" label="Camera" hint="Take a photo" onPress={() => void runPicker(takePhoto)} />
+              <PickerTile icon="document-attach-outline" label="PDF" hint="Choose a PDF" onPress={() => void runPicker(pickPdf)} />
+            </View>
+            <Text style={[type.caption, { color: colors.textSubtle, marginTop: space.sm }]}>JPG, PNG, WebP, HEIC or PDF · up to 20 MB</Text>
+          </>}
+        </Card>}
 
-        <View style={styles.formCard}>
-          <FieldLabel label="TITLE" required />
-          <TextInput accessibilityLabel="Document title" onChangeText={setTitle} placeholder="e.g. Coffee machine receipt" placeholderTextColor="#a0aaa4" returnKeyType="next" style={styles.input} value={title} />
-
-          <FieldLabel label="CATEGORY" required />
+        <Card style={styles.section}>
+          <Text style={[type.heading, { color: colors.text }]}>Details</Text>
+          <Field label="Title *" accessibilityLabel="Document title" onChangeText={setTitle} placeholder="e.g. Coffee machine receipt" returnKeyType="next" value={title} />
+          <Text style={[type.caption, styles.label, { color: colors.textMuted }]}>Category *</Text>
           <View style={styles.categories}>
-            {CATEGORIES.map((item) => <Pressable key={item.id} accessibilityRole="button" accessibilityState={{ selected: category === item.id }} onPress={() => setCategory(item.id)} style={[styles.categoryChoice, category === item.id && styles.categoryChoiceSelected]}><Text style={[styles.categoryChoiceText, category === item.id && styles.categoryChoiceTextSelected]}>{item.label}</Text></Pressable>)}
+            {CATEGORIES.map((item) => <Chip key={item.id} role="radio" icon={documentTypeMeta(item.id).icon as IconName} label={item.label} selected={category === item.id} onPress={() => setCategory(item.id)} />)}
           </View>
+          <Field label="Store or merchant" accessibilityLabel="Store or merchant" autoCapitalize="words" onChangeText={setMerchant} placeholder="e.g. Northstar Home" returnKeyType="next" value={merchant} />
+          <View style={styles.row}>
+            <Field style={styles.rowField} label="Purchase date" accessibilityLabel="Purchase date" hint="YYYY-MM-DD" keyboardType="numbers-and-punctuation" onChangeText={setPurchaseDate} placeholder="YYYY-MM-DD" value={purchaseDate} />
+            <Field style={styles.rowField} label="Amount" accessibilityLabel="Purchase amount" keyboardType="decimal-pad" onChangeText={setAmount} placeholder="0.00" value={amount} />
+          </View>
+          <Field label="Notes" accessibilityLabel="Notes" multiline onChangeText={setNotes} placeholder="Add a reminder or a useful detail" textAlignVertical="top" value={notes} />
+        </Card>
 
-          <FieldLabel label="STORE OR MERCHANT" />
-          <TextInput accessibilityLabel="Store or merchant" autoCapitalize="words" onChangeText={setMerchant} placeholder="e.g. Northstar Home" placeholderTextColor="#a0aaa4" returnKeyType="next" style={styles.input} value={merchant} />
-
-          <FieldLabel label="PURCHASE DATE" />
-          <TextInput accessibilityLabel="Purchase date" keyboardType="numbers-and-punctuation" onChangeText={setPurchaseDate} placeholder="YYYY-MM-DD" placeholderTextColor="#a0aaa4" style={styles.input} value={purchaseDate} />
-
-          <FieldLabel label="AMOUNT" />
-          <TextInput accessibilityLabel="Purchase amount" keyboardType="decimal-pad" onChangeText={setAmount} placeholder="0.00" placeholderTextColor="#a0aaa4" style={styles.input} value={amount} />
-
-          <FieldLabel label="NOTES" />
-          <TextInput accessibilityLabel="Notes" multiline onChangeText={setNotes} placeholder="Add a reminder or a useful detail" placeholderTextColor="#a0aaa4" style={[styles.input, styles.notesInput]} textAlignVertical="top" value={notes} />
+        {stage ? <Card style={styles.section}><ProgressBar progress={null} label={STAGE_LABEL[stage]} /></Card> : null}
+        {error ? <View style={styles.section}><Notice tone="danger" message={error} /></View> : null}
+        <View style={styles.actions}>
+          <Button label="Cancel" variant="secondary" disabled={busy} onPress={onCancel} />
+          <Button label={editing ? 'Save changes' : 'Save document'} icon={editing ? 'checkmark' : 'cloud-upload-outline'} busy={busy} onPress={() => void handleSubmit()} />
         </View>
-
-        {error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
-        <Pressable accessibilityRole="button" disabled={busy} onPress={() => void handleSubmit()} style={({ pressed }) => [styles.saveButton, pressed && styles.pressed, busy && styles.disabled]}>
-          {busy ? <ActivityIndicator color="#fff" /> : <Text style={styles.saveButtonText}>{editing ? 'Save changes' : 'Save document'}</Text>}
-        </Pressable>
-        <Pressable accessibilityRole="button" disabled={busy} onPress={onCancel} style={styles.cancelButton}><Text style={styles.cancelText}>Cancel</Text></Pressable>
       </ScrollView>
     </KeyboardAvoidingView>
   );
+}
+
+function PickerTile({ icon, label, hint, onPress }: { icon: IconName; label: string; hint: string; onPress: () => void }) {
+  const { colors } = useAppTheme();
+  return <Pressable accessibilityRole="button" accessibilityLabel={hint} onPress={onPress}
+    style={(state) => { const hovered = (state as { hovered?: boolean }).hovered; return [styles.pickerButton, webTransition, { borderColor: hovered || state.pressed ? colors.primary : colors.border, backgroundColor: hovered || state.pressed ? colors.primarySoft : colors.background }]; }}>
+    <Icon name={icon} size={24} color={colors.primary} />
+    <Text style={[type.label, { color: colors.text }]}>{label}</Text>
+    <Text style={[type.caption, { color: colors.textMuted }]}>{hint}</Text>
+  </Pressable>;
 }
 
 async function readPickedContent(pickedFile: PickedFile): Promise<ArrayBuffer> {
@@ -197,15 +222,19 @@ async function readPickedContent(pickedFile: PickedFile): Promise<ArrayBuffer> {
   return new File(pickedFile.uri).arrayBuffer();
 }
 
-function FieldLabel({ label, required = false }: { label: string; required?: boolean }) {
-  return <Text style={styles.fieldLabel}>{label}{required && <Text style={styles.required}> *</Text>}</Text>;
-}
-
 const styles = StyleSheet.create({
-  flex: { flex: 1 }, content: { paddingHorizontal: 20, paddingTop: 12, paddingBottom: 34 }, wideContent: { width: '100%', maxWidth: 760, alignSelf: 'center' },
-  headingBlock: { marginBottom: 21 }, eyebrow: { color: '#668277', letterSpacing: 1.8, fontSize: 10, fontWeight: '800', marginBottom: 7 }, heading: { color: '#20332a', fontSize: 27, fontWeight: '700' }, subheading: { color: '#748179', fontSize: 13, lineHeight: 19, marginTop: 5 },
-  pickerCard: { borderRadius: 17, backgroundColor: '#e9f0eb', padding: 15, marginBottom: 13 }, pickerActions: { flexDirection: 'row', gap: 9, marginTop: 11 }, pickerButton: { flex: 1, minHeight: 72, borderRadius: 13, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center', gap: 4 }, pickerIcon: { color: '#34745f', fontSize: 18, fontWeight: '800' }, pickerLabel: { color: '#52685c', fontSize: 11, fontWeight: '700' }, fileHint: { color: '#718078', marginTop: 12, fontSize: 11 },
-  formCard: { backgroundColor: '#fff', borderRadius: 17, padding: 16, borderWidth: 1, borderColor: '#e9eeea' }, fieldLabel: { marginTop: 13, marginBottom: 7, color: '#6b7c72', fontSize: 10, letterSpacing: 1.2, fontWeight: '800' }, required: { color: '#c56a4d' }, input: { minHeight: 47, borderRadius: 12, borderWidth: 1, borderColor: '#e2e9e3', backgroundColor: '#fbfcfa', paddingHorizontal: 12, paddingVertical: 10, color: '#27372f', fontSize: 14 }, notesInput: { minHeight: 92, paddingTop: 12 },
-  categories: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 }, categoryChoice: { paddingHorizontal: 12, paddingVertical: 9, borderRadius: 18, backgroundColor: '#f1f4f1', borderWidth: 1, borderColor: '#edf0ed' }, categoryChoiceSelected: { backgroundColor: '#dcebe2', borderColor: '#c7dfd2' }, categoryChoiceText: { color: '#708078', fontSize: 12, fontWeight: '600' }, categoryChoiceTextSelected: { color: '#176b5b' }, error: { color: '#ac3f32', backgroundColor: '#fff1ed', padding: 12, borderRadius: 12, marginTop: 12, fontSize: 12, lineHeight: 18 },
-  saveButton: { minHeight: 53, alignItems: 'center', justifyContent: 'center', backgroundColor: '#176b5b', borderRadius: 15, marginTop: 17 }, saveButtonText: { color: '#fff', fontWeight: '700', fontSize: 14 }, disabled: { opacity: 0.65 }, pressed: { opacity: 0.82 }, cancelButton: { minHeight: 44, justifyContent: 'center', alignItems: 'center', marginTop: 4 }, cancelText: { color: '#718078', fontSize: 13, fontWeight: '600' },
+  flex: { flex: 1 },
+  section: { marginBottom: space.lg },
+  pickerActions: { flexDirection: 'row', flexWrap: 'wrap', gap: space.sm, marginTop: space.md },
+  pickerButton: { flexGrow: 1, flexBasis: 140, minHeight: 104, borderRadius: radius.lg, borderWidth: 1, borderStyle: 'dashed', alignItems: 'center', justifyContent: 'center', gap: space.xs, padding: space.md },
+  preview: { flexDirection: 'row', alignItems: 'center', gap: space.md, marginTop: space.md, padding: space.md, borderRadius: radius.lg, borderWidth: 1 },
+  thumb: { width: 72, height: 88, borderRadius: radius.md },
+  thumbIcon: { alignItems: 'center', justifyContent: 'center' },
+  previewCopy: { flex: 1, minWidth: 0 },
+  previewActions: { flexDirection: 'row', marginTop: space.sm },
+  label: { fontWeight: '700', marginTop: space.md, marginBottom: space.xs },
+  categories: { flexDirection: 'row', flexWrap: 'wrap', gap: space.sm },
+  row: { flexDirection: 'row', flexWrap: 'wrap', columnGap: space.md },
+  rowField: { flex: 1, minWidth: 150 },
+  actions: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: space.sm },
 });

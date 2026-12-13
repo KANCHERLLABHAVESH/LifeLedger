@@ -1,7 +1,6 @@
 import { router } from 'expo-router';
 import { useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { AuthScreen, Button, Field, Notice } from '@/src/components/ui';
 
 import { updatePassword } from '@/lib/supabase/auth';
 import { showMessage } from '@/lib/platform/feedback';
@@ -36,30 +35,10 @@ export default function UpdatePasswordScreen() {
   }
 
   return (
-    <SafeAreaView style={styles.screen}>
-      <Text style={styles.title}>Set a new password</Text>
-      <TextInput
-        accessibilityLabel="New password"
-        autoComplete="new-password"
-        onChangeText={setPassword}
-        placeholder="New password"
-        secureTextEntry
-        style={styles.input}
-        value={password}
-      />
-      {error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
-      <Pressable disabled={busy} onPress={handleSave} style={styles.button}>
-        {busy ? <ActivityIndicator color="#fff" /> : <Text style={styles.buttonText}>Save password</Text>}
-      </Pressable>
-    </SafeAreaView>
+    <AuthScreen title="Set a new password" subtitle={`Use at least ${MIN_PASSWORD_LENGTH} characters. You will stay signed in on this device.`}>
+      <Field label="New password" accessibilityLabel="New password" autoComplete="new-password" onChangeText={setPassword} placeholder="New password" secureTextEntry value={password} onSubmitEditing={handleSave} />
+      {error ? <Notice tone="danger" message={error} /> : null}
+      <Button fullWidth icon="key-outline" label="Save password" busy={busy} onPress={handleSave} />
+    </AuthScreen>
   );
 }
-
-const styles = StyleSheet.create({
-  screen: { flex: 1, justifyContent: 'center', padding: 24, gap: 14, backgroundColor: '#f8fafc' },
-  title: { fontSize: 24, fontWeight: '700', color: '#102a43' },
-  input: { padding: 14, borderWidth: 1, borderColor: '#bcccdc', borderRadius: 10, backgroundColor: '#fff' },
-  error: { color: '#b42318' },
-  button: { minHeight: 48, alignItems: 'center', justifyContent: 'center', borderRadius: 10, backgroundColor: '#176b5b' },
-  buttonText: { color: '#fff', fontWeight: '600' },
-});

@@ -1,10 +1,27 @@
 import { describe, expect, it } from '@jest/globals';
-import { buildReminderCandidates, canDeliverReminder, daysUntilExpiry, isDuplicateReminder, nextRetryAt, type ReminderPreference } from '../scheduler';
+import { buildReminderCandidates, canDeliverReminder, daysUntilExpiry, isDuplicateReminder, isValidTimeZone, localClock, normalizeChannels, nextRetryAt, reminderWindowOpen, type ReminderPreference } from '../scheduler';
 import { getPermissionState } from '../permission';
 
 const preference: ReminderPreference = { enabled: true, warranty_reminders_enabled: true, reminder_days: [30, 15, 7, 1, 0], expired_follow_up_days: 30, notification_channels: ['in_app'] };
 
 describe('warranty notification scheduling', () => {
+  it('uses the saved user time zone calendar and opens the reminder window at 09:00 local time', () => {
+    const now = new Date('2026-01-01T03:45:00.000Z');
+    const clock = localClock(now, 'Asia/Kolkata');
+    expect(clock).toEqual({ date: '2026-01-01', hour: 9, timeZone: 'Asia/Kolkata' });
+    expect(reminderWindowOpen({ ...clock, hour: 8 })).toBe(false);
+    expect(reminderWindowOpen(clock)).toBe(true);
+    expect(localClock(new Date('2026-01-01T23:30:00.000Z'), 'Pacific/Kiritimati').date).toBe('2026-01-02');
+    expect(localClock(now, 'not/a-real-zone').timeZone).toBe('UTC');
+    expect(isValidTimeZone('America/Los_Angeles')).toBe(true);
+    expect(isValidTimeZone('not/a-real-zone')).toBe(false);
+  });
+
+  it('keeps in-app history enabled while normalizing delivery channels', () => {
+    expect(normalizeChannels(['web_push', 'unsupported', 'native_push'])).toEqual(['in_app', 'native_push', 'web_push']);
+    expect(normalizeChannels([])).toEqual(['in_app']);
+  });
+
   it('uses UTC calendar dates and generates configured milestones', () => {
     expect(daysUntilExpiry('2026-01-01T23:00:00-08:00', '2026-01-31')).toBe(30);
     expect(buildReminderCandidates('w1', '2026-01-31', '2026-01-16', preference)).toEqual([{ warrantyId: 'w1', expiryDate: '2026-01-31', daysBefore: 15, key: 'expiry:15' }]);

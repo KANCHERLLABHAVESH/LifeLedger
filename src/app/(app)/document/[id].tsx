@@ -2,30 +2,37 @@ import { router, useLocalSearchParams } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
 import * as Clipboard from 'expo-clipboard';
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Image, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { ActivityIndicator, Image, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import DocumentEditor from '../../../components/document-editor';
-import { confirmAction, showMessage } from '@/lib/platform/feedback';
+import { BackButton, Badge, Button, Card, DetailRow, Icon, Notice, ProgressBar, Screen, ScrollScreen, StateView, StatusBadge, useConfirm, usePageLayout, type IconName } from '../../../components/ui';
+import { showMessage } from '@/lib/platform/feedback';
+import { documentTypeMeta, extractionStatusMeta, fileKindLabel, ocrStatusMeta } from '@/lib/ui/status';
+import { radius, space, type } from '@/lib/ui/tokens';
 import { deleteDocument, getDocument, createDocumentSignedUrl, type DocumentRecord } from '@/lib/supabase/services/documents';
-import { requestDocumentOcr } from '@/lib/supabase/services/ocr';
+import { documentOcrSupport, requestDocumentOcr } from '@/lib/supabase/services/ocr';
 import { requestInvoiceExtraction } from '@/lib/supabase/services/ai-extraction';
-import { canStartOcr, ocrStatusLabel, validateOcrRequest } from '@/lib/ocr/validation';
+import { canStartOcr, validateOcrRequest } from '@/lib/ocr/validation';
 import { useAuth } from '@/lib/auth/auth-provider';
+import { useAppTheme } from '@/lib/settings/theme';
+import { useRegionalSettings } from '@/lib/settings/regional';
 
-function displayDate(date: string | null): string {
-  if (!date) return 'Not added';
-  const parsed = new Date(`${date}T00:00:00`);
-  return Number.isNaN(parsed.getTime()) ? date : parsed.toLocaleDateString(undefined, { month: 'long', day: 'numeric', year: 'numeric' });
-}
-
-function displayAmount(amount: number | null): string {
-  return amount == null ? 'Not added' : amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+/** Currency from a confirmed AI extraction; null when it was never confirmed (shown as assumed). */
+function confirmedCurrency(document: { ai_extraction_status: string; ai_extraction_data: unknown }): string | null {
+  if (document.ai_extraction_status !== 'confirmed') return null;
+  const value = (document.ai_extraction_data as { currency?: { value?: unknown } } | null)?.currency?.value;
+  return typeof value === 'string' ? value : null;
 }
 
 export default function DocumentDetailScreen() {
+  const { colors } = useAppTheme();
+  const confirm = useConfirm();
+  const regional = useRegionalSettings();
+  const displayDate = (date: string | null) => date ? regional.formatDate(date) : 'Not added';
+  // The amount is shown exactly as saved; its currency is known only once AI extraction is confirmed.
+  const displayAmount = (amount: number | null, currency: string | null) => amount == null ? 'Not added' : regional.formatAmount(amount, currency).text;
   const { id } = useLocalSearchParams<{ id: string }>();
-  const { width } = useWindowDimensions();
+  const { width } = usePageLayout();
   const wide = width >= 900;
   const [document, setDocument] = useState<DocumentRecord | null>(null);
   const [signedUrl, setSignedUrl] = useState<string | null>(null);
@@ -37,6 +44,7 @@ export default function DocumentDetailScreen() {
   const [deleting, setDeleting] = useState(false);
   const [ocrBusy, setOcrBusy] = useState(false);
   const [ocrActionError, setOcrActionError] = useState<string | null>(null);
+  const [ocrProgress, setOcrProgress] = useState<string | null>(null);
   const [aiBusy, setAiBusy] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
   const [clockNow, setClockNow] = useState<number | null>(null);
@@ -105,7 +113,7 @@ export default function DocumentDetailScreen() {
   }
 
   async function askToDelete() {
-    const confirmed = await confirmAction('Delete this document?', 'Its details and private file will be removed.');
+    const confirmed = await confirm({ title: 'Delete this document?', message: 'Its details and private file will be removed. This cannot be undone.', confirmLabel: 'Delete document' });
     if (confirmed) void confirmDelete();
   }
 
@@ -114,7 +122,7 @@ export default function DocumentDetailScreen() {
     setOcrBusy(true);
     setOcrActionError(null);
     try {
-      const result = await requestDocumentOcr(document.id);
+      const result = await requestDocumentOcr(document.id, setOcrProgress);
       if (result.data) setDocument(result.data);
       if (result.error) {
         setOcrActionError(result.error);
@@ -127,6 +135,7 @@ export default function DocumentDetailScreen() {
       if (latest.data) setDocument(latest.data);
     } finally {
       setOcrBusy(false);
+      setOcrProgress(null);
     }
   }
 
@@ -153,89 +162,118 @@ export default function DocumentDetailScreen() {
   }
 
   if (editing && document) {
-    return <SafeAreaView edges={['top']} style={styles.screen}><DocumentEditor initial={document} onCancel={() => setEditing(false)} onSaved={(updated: DocumentRecord) => { setDocument(updated); setEditing(false); }} /></SafeAreaView>;
+    return <Screen><DocumentEditor initial={document} onCancel={() => setEditing(false)} onSaved={(updated: DocumentRecord) => { setDocument(updated); setEditing(false); }} /></Screen>;
   }
 
-  if (loading) return <SafeAreaView style={styles.center}><ActivityIndicator color="#176b5b" /><Text style={styles.muted}>Opening your document…</Text></SafeAreaView>;
-  if (error || !document) return <SafeAreaView style={styles.center}><Text style={styles.errorTitle}>This document isn’t available</Text><Text style={styles.muted}>{error ?? 'It may have been removed.'}</Text><Pressable onPress={() => router.back()} style={styles.action}><Text style={styles.actionText}>Go back</Text></Pressable></SafeAreaView>;
+  if (loading) return <Screen><StateView kind="loading" message="Opening your document…" /></Screen>;
+  if (error || !document) return <Screen><StateView kind="error" icon="document-outline" title="This document isn’t available" message={error ?? 'It may have been removed.'} actionLabel="Go back" onAction={() => router.back()} /></Screen>;
 
   const isImage = document.file_type.startsWith('image/');
   const aiStatus = document.ai_extraction_status ?? 'not_requested';
   const aiStartedAt = document.ai_extraction_started_at ? Date.parse(document.ai_extraction_started_at) : Number.NaN;
   const aiStalled = aiStatus === 'processing' && clockNow !== null && (!Number.isFinite(aiStartedAt) || clockNow - aiStartedAt >= 5 * 60 * 1000);
-  const ocrEligible = Boolean(session?.user.id && validateOcrRequest({ userId: session.user.id, storagePath: document.storage_path, fileType: document.file_type }).valid);
+  const ocrOwnedAndTyped = Boolean(session?.user.id && validateOcrRequest({ userId: session.user.id, storagePath: document.storage_path, fileType: document.file_type }).valid);
+  // OCR runs on this device; some platforms cannot read some types (ML Kit on Android/iOS reads images, not PDFs).
+  const ocrSupport = documentOcrSupport(document.file_type);
+  const ocrEligible = ocrOwnedAndTyped && ocrSupport.supported;
+  const ocrUnavailableHint = ocrOwnedAndTyped && !ocrSupport.supported ? ocrSupport.reason : 'OCR is available for JPEG, PNG, WebP, and PDF files.';
+  const typeMeta = documentTypeMeta(document.document_type);
 
   return (
-    <SafeAreaView edges={['top']} style={styles.screen}>
-      <ScrollView contentContainerStyle={[styles.content, width >= 720 && styles.wideContent]} showsVerticalScrollIndicator={false}>
-        <View style={styles.topBar}>
-          <Pressable accessibilityRole="button" accessibilityLabel="Go back" onPress={() => router.back()} style={styles.backButton}><Text style={styles.backText}>‹</Text></Pressable>
-          <Text style={styles.topTitle}>DOCUMENT DETAILS</Text>
-          <View style={{ width: 42 }} />
-        </View>
-
-        <View style={[styles.columns, wide && styles.wideColumns]}>
-          <View style={styles.previewColumn}>
-            <View style={styles.previewCard}>
-              {signedUrl && isImage && !imagePreviewFailed ? <Image accessibilityLabel="Document preview" onError={() => setImagePreviewFailed(true)} resizeMode="contain" source={{ uri: signedUrl }} style={styles.imagePreview} /> : (
-                <Pressable accessibilityRole="button" disabled={!signedUrl} onPress={() => signedUrl && void openPreview(signedUrl)} style={styles.pdfPreview}>
-                  <Text style={styles.pdfIcon}>{document.file_type === 'application/pdf' ? 'PDF' : 'FILE'}</Text><Text style={styles.previewTitle}>{signedUrl ? (document.file_type === 'application/pdf' ? 'Tap to view your document' : imagePreviewFailed ? 'Image preview is unavailable here' : 'Preview unavailable') : 'Preview unavailable'}</Text><Text style={styles.previewHint}>{previewError ?? (imagePreviewFailed ? 'Tap to open the private original file' : 'Private, time-limited file access')}</Text>
-                </Pressable>
-              )}
-            </View>
+    <ScrollScreen maxWidth={1120}>
+      <BackButton label="Documents" onPress={() => router.back()} />
+      <View style={styles.titleRow}>
+        <View style={[styles.typeTile, { backgroundColor: colors.primarySoft }]}><Icon name={typeMeta.icon as IconName} size={22} color={colors.primary} /></View>
+        <View style={styles.titleCopy}>
+          <Text accessibilityRole="header" style={[wide ? type.display : type.title, { color: colors.text }]}>{document.title}</Text>
+          <Text style={[type.body, { color: colors.textMuted, marginTop: 2 }]}>{document.seller_name || 'Merchant not added'}</Text>
+          <View style={styles.badges}>
+            <Badge label={typeMeta.label} tone="primary" />
+            <StatusBadge meta={ocrStatusMeta(document.extraction_status)} />
+            {['invoice', 'receipt'].includes(document.document_type) ? <StatusBadge meta={extractionStatusMeta(aiStatus)} /> : null}
           </View>
-          <View style={styles.detailsColumn}>
-            <View style={styles.titleBlock}>
-              <View style={styles.categoryBadge}><Text style={styles.categoryText}>{document.document_type}</Text></View>
-              <Text style={styles.title}>{document.title}</Text>
-              <Text style={styles.subtitle}>{document.seller_name || 'Merchant not added'}</Text>
-            </View>
+        </View>
+        <View style={styles.headerActions}>
+          <Button label="Edit" icon="create-outline" variant="secondary" onPress={() => setEditing(true)} />
+          <Button label="Delete" icon="trash-outline" variant="dangerGhost" busy={deleting} onPress={() => void askToDelete()} />
+        </View>
+      </View>
 
-            <View style={styles.detailsCard}>
-              <Detail label="PURCHASE DATE" value={displayDate(document.purchase_date)} />
-              <View style={styles.rule} />
-              <Detail label="PURCHASE AMOUNT" value={displayAmount(document.total_amount)} />
-              <View style={styles.rule} />
-              <Detail label="FILE TYPE" value={document.file_type.replace('image/', '').toUpperCase()} />
-              {document.notes ? <><View style={styles.rule} /><Detail label="NOTES" value={document.notes} /></> : null}
-            </View>
-
-            <View style={styles.ocrCard}>
-              <View style={styles.ocrHeader}><Text style={styles.ocrTitle}>Extracted text</Text><Text style={[styles.ocrStatus, document.extraction_status === 'failed' && styles.ocrFailed]}>{ocrStatusLabel(document.extraction_status)}</Text></View>
-              {document.extraction_status === 'complete' && document.extracted_text ? <>
-                <Text selectable style={styles.extractedText}>{document.extracted_text}</Text>
-                <Pressable accessibilityRole="button" onPress={() => void copyExtractedText()} style={styles.copyButton}><Text style={styles.copyText}>Copy text</Text></Pressable>
-              </> : document.extraction_status === 'complete' ? <Text style={styles.ocrHint}>No readable text was saved for this document.</Text>
-                : document.extraction_status === 'processing' || ocrBusy ? <View><View style={styles.processing}><ActivityIndicator color="#176b5b" /><Text style={styles.ocrHint}>Reading your document…</Text></View>{!ocrBusy && canStartOcr('processing', document.extraction_started_at) ? <Pressable accessibilityRole="button" onPress={() => void extractText()} style={styles.copyButton}><Text style={styles.copyText}>Retry stalled OCR</Text></Pressable> : null}</View>
-                : document.extraction_status === 'failed' ? <><Text style={styles.ocrError}>{document.extraction_error || ocrActionError || 'Text extraction failed. Try again.'}</Text>{ocrEligible ? <Pressable accessibilityRole="button" disabled={ocrBusy} onPress={() => void extractText()} style={styles.ocrButton}>{ocrBusy ? <ActivityIndicator color="#fff" /> : <Text style={styles.ocrButtonText}>Retry OCR</Text>}</Pressable> : <Text style={styles.ocrHint}>OCR is available for JPEG, PNG, WebP, and PDF files.</Text>}</>
-                    : <><Text style={styles.ocrHint}>{ocrEligible ? 'Extract readable text while keeping your document details unchanged.' : 'OCR is available for JPEG, PNG, WebP, and PDF files.'}</Text>{ocrEligible ? <Pressable accessibilityRole="button" disabled={ocrBusy} onPress={() => void extractText()} style={styles.ocrButton}>{ocrBusy ? <ActivityIndicator color="#fff" /> : <Text style={styles.ocrButtonText}>Extract text</Text>}</Pressable> : null}</>}
-              {ocrActionError && document.extraction_status !== 'failed' ? <Text accessibilityRole="alert" style={styles.ocrError}>{ocrActionError}</Text> : null}
-            </View>
-
-            {['invoice', 'receipt'].includes(document.document_type) ? <View style={styles.ocrCard}>
-              <View style={styles.ocrHeader}><Text style={styles.ocrTitle}>Invoice data</Text><Text style={[styles.ocrStatus, aiStatus === 'failed' && styles.ocrFailed]}>{aiStatus.replaceAll('_', ' ')}</Text></View>
-              {document.extraction_status !== 'complete' ? <Text style={styles.ocrHint}>Complete text extraction before extracting invoice details.</Text>
-                : aiStatus === 'processing' || aiBusy ? <View><View style={styles.processing}><ActivityIndicator color="#176b5b" /><Text style={styles.ocrHint}>Analyzing extracted text…</Text></View>{aiStalled && !aiBusy ? <Pressable accessibilityRole="button" onPress={() => void extractInvoiceData()} style={styles.copyButton}><Text style={styles.copyText}>Retry stalled extraction</Text></Pressable> : null}</View>
-                : aiStatus === 'review' ? <><Text style={styles.ocrHint}>Extraction is ready. Review and confirm every value before it is saved.</Text><Pressable accessibilityRole="button" onPress={() => router.push(`/(app)/document/${document.id}/extraction-review`)} style={styles.ocrButton}><Text style={styles.ocrButtonText}>Review extracted data</Text></Pressable></>
-                  : aiStatus === 'confirmed' ? <Text style={styles.ocrHint}>Reviewed extraction was confirmed and saved. Existing document and product details were preserved.</Text>
-                    : aiStatus === 'failed' ? <><Text style={styles.ocrError}>{document.ai_extraction_error || aiError || 'Extraction failed. Try again.'}</Text><Pressable accessibilityRole="button" disabled={aiBusy} onPress={() => void extractInvoiceData()} style={styles.ocrButton}>{aiBusy ? <ActivityIndicator color="#fff" /> : <Text style={styles.ocrButtonText}>Retry extraction</Text>}</Pressable></>
-                      : <><Text style={styles.ocrHint}>Use OCR text to suggest invoice, product and explicitly printed warranty details. You review everything before saving.</Text><Pressable accessibilityRole="button" disabled={aiBusy} onPress={() => void extractInvoiceData()} style={styles.ocrButton}>{aiBusy ? <ActivityIndicator color="#fff" /> : <Text style={styles.ocrButtonText}>Extract invoice data</Text>}</Pressable></>}
-              {aiError && aiStatus !== 'failed' ? <Text accessibilityRole="alert" style={styles.ocrError}>{aiError}</Text> : null}
+      <View style={[styles.columns, wide && styles.wideColumns]}>
+        <View style={[styles.previewColumn, wide && styles.wideColumn]}>
+          <Card padded={false} style={styles.previewCard}>
+            {signedUrl && isImage && !imagePreviewFailed ? <Image accessibilityLabel="Document preview" onError={() => setImagePreviewFailed(true)} resizeMode="contain" source={{ uri: signedUrl }} style={[styles.imagePreview, { backgroundColor: colors.surfaceMuted }]} /> : (
+              <Pressable accessibilityRole="button" disabled={!signedUrl} onPress={() => signedUrl && void openPreview(signedUrl)} style={[styles.filePreview, { backgroundColor: colors.surfaceMuted }]}>
+                <View style={[styles.fileIcon, { backgroundColor: colors.surface }]}><Icon name={document.file_type === 'application/pdf' ? 'document-text' : 'document'} size={30} color={colors.primary} /></View>
+                <Text style={[type.heading, { color: colors.text, textAlign: 'center' }]}>{signedUrl ? (document.file_type === 'application/pdf' ? 'Open PDF' : imagePreviewFailed ? 'Image preview is unavailable here' : 'Preview unavailable') : 'Preview unavailable'}</Text>
+                <Text style={[type.caption, { color: colors.textMuted, textAlign: 'center' }]}>{previewError ?? (imagePreviewFailed ? 'Tap to open the private original file' : 'Private, time-limited file access')}</Text>
+              </Pressable>
+            )}
+            {signedUrl && isImage && !imagePreviewFailed ? <View style={[styles.previewFooter, { borderTopColor: colors.border }]}>
+              <Text style={[type.caption, { color: colors.textMuted, flex: 1 }]}>Private link · expires in 5 minutes</Text>
+              <Button size="sm" variant="ghost" icon="open-outline" label="Open original" onPress={() => void openPreview(signedUrl)} />
             </View> : null}
-
-            <View style={styles.actions}>
-              <Pressable accessibilityRole="button" onPress={() => setEditing(true)} style={styles.editButton}><Text style={styles.editText}>Edit details</Text></Pressable>
-              <Pressable accessibilityRole="button" disabled={deleting} onPress={askToDelete} style={styles.deleteButton}>{deleting ? <ActivityIndicator color="#a94437" /> : <Text style={styles.deleteText}>Delete</Text>}</Pressable>
-            </View>
-          </View>
+          </Card>
         </View>
-      </ScrollView>
-    </SafeAreaView>
-  );
-}
 
-function Detail({ label, value }: { label: string; value: string }) {
-  return <View style={styles.detailRow}><Text style={styles.detailLabel}>{label}</Text><Text selectable style={styles.detailValue}>{value}</Text></View>;
+        <View style={[styles.detailsColumn, wide && styles.wideColumn]}>
+          <Card>
+            <Text style={[type.heading, { color: colors.text }]}>Details</Text>
+            <DetailRow first label="Purchase date" value={displayDate(document.purchase_date)} />
+            <DetailRow label="Purchase amount" value={displayAmount(document.total_amount, confirmedCurrency(document))} />
+            <DetailRow label="File" value={`${fileKindLabel(document.file_type)} · ${document.file_type.replace('image/', '').replace('application/', '').toUpperCase()}`} />
+            <DetailRow label="Added" value={displayDate(document.created_at)} />
+            {document.notes ? <DetailRow label="Notes" value={document.notes} /> : null}
+          </Card>
+
+          <Card style={styles.block}>
+            <View style={styles.cardHead}><Text style={[type.heading, styles.flex, { color: colors.text }]}>Extracted text</Text><StatusBadge meta={ocrStatusMeta(document.extraction_status)} /></View>
+            {document.extraction_status === 'complete' && document.extracted_text ? <>
+              <Text selectable style={[styles.extractedText, { backgroundColor: colors.background, borderColor: colors.border, color: colors.text }]}>{document.extracted_text}</Text>
+              <View style={styles.cardActions}><Button size="sm" variant="ghost" icon="copy-outline" label="Copy text" onPress={() => void copyExtractedText()} /></View>
+            </> : document.extraction_status === 'complete' ? <Text style={[type.caption, styles.hint, { color: colors.textMuted }]}>No readable text was saved for this document.</Text>
+              : document.extraction_status === 'processing' || ocrBusy ? <View style={styles.hint}>
+                <ProgressBar progress={null} label={ocrProgress ?? 'Reading your document…'} />
+                {!ocrBusy && canStartOcr('processing', document.extraction_started_at) ? <View style={styles.cardActions}><Button size="sm" variant="ghost" icon="refresh" label="Retry stalled OCR" onPress={() => void extractText()} /></View> : null}
+              </View>
+              : document.extraction_status === 'failed' ? <>
+                <View style={styles.hint}><Notice tone="danger" message={document.extraction_error || ocrActionError || 'Text extraction failed. Try again.'} /></View>
+                {ocrEligible ? <Button label="Retry OCR" icon="refresh" busy={ocrBusy} onPress={() => void extractText()} /> : <Text style={[type.caption, { color: colors.textMuted }]}>{ocrUnavailableHint}</Text>}
+              </>
+              : <>
+                <Text style={[type.caption, styles.hint, { color: colors.textMuted }]}>{ocrEligible ? 'Recognise text on this device. Your file is not sent to any OCR service, and your document details stay unchanged.' : ocrUnavailableHint}</Text>
+                {ocrEligible ? <Button label="Extract text" icon="scan-outline" busy={ocrBusy} onPress={() => void extractText()} /> : null}
+              </>}
+            {ocrActionError && document.extraction_status !== 'failed' ? <View style={styles.hint}><Notice tone="danger" message={ocrActionError} /></View> : null}
+          </Card>
+
+          {['invoice', 'receipt'].includes(document.document_type) ? <Card style={styles.block}>
+            <View style={styles.cardHead}><Text style={[type.heading, styles.flex, { color: colors.text }]}>Invoice data</Text><StatusBadge meta={extractionStatusMeta(aiStatus)} /></View>
+            {document.extraction_status !== 'complete' ? <Text style={[type.caption, styles.hint, { color: colors.textMuted }]}>Complete text extraction before extracting invoice details.</Text>
+              : aiStatus === 'processing' || aiBusy ? <View style={styles.hint}>
+                <ProgressBar progress={null} label="Reading invoice details from the extracted text…" />
+                {aiStalled && !aiBusy ? <View style={styles.cardActions}><Button size="sm" variant="ghost" icon="refresh" label="Retry stalled extraction" onPress={() => void extractInvoiceData()} /></View> : null}
+              </View>
+              : aiStatus === 'review' ? <>
+                <Text style={[type.caption, styles.hint, { color: colors.textMuted }]}>Extraction is ready. Review and confirm every value before it is saved.</Text>
+                <Button label="Review extracted data" icon="eye-outline" onPress={() => router.push(`/(app)/document/${document.id}/extraction-review`)} />
+              </>
+              : aiStatus === 'confirmed' ? <Text style={[type.caption, styles.hint, { color: colors.textMuted }]}>Reviewed extraction was confirmed and saved. Existing document and product details were preserved.</Text>
+              : aiStatus === 'failed' ? <>
+                <View style={styles.hint}><Notice tone="danger" message={document.ai_extraction_error || aiError || 'Extraction failed. Try again.'} /></View>
+                <Button label="Retry extraction" icon="refresh" busy={aiBusy} onPress={() => void extractInvoiceData()} />
+              </>
+              : <>
+                <Text style={[type.caption, styles.hint, { color: colors.textMuted }]}>Find invoice, product and explicitly printed warranty details in the extracted text. Anything missing or unclear is left blank, and you review everything before saving.</Text>
+                <Button label="Extract invoice data" icon="sparkles-outline" busy={aiBusy} onPress={() => void extractInvoiceData()} />
+              </>}
+            {aiError && aiStatus !== 'failed' ? <View style={styles.hint}><Notice tone="danger" message={aiError} /></View> : null}
+          </Card> : null}
+          {deleting ? <View style={styles.block}><ActivityIndicator color={colors.danger} /></View> : null}
+        </View>
+      </View>
+    </ScrollScreen>
+  );
 }
 
 async function openPreview(url: string) {
@@ -247,13 +285,25 @@ async function openPreview(url: string) {
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: '#f5f7f3' }, content: { paddingHorizontal: 20, paddingBottom: 30 }, wideContent: { width: '100%', maxWidth: 1120, alignSelf: 'center' },
-  center: { flex: 1, backgroundColor: '#f5f7f3', justifyContent: 'center', alignItems: 'center', padding: 28, gap: 11 },
-  topBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 12 }, backButton: { width: 42, height: 42, borderRadius: 14, backgroundColor: '#fff', justifyContent: 'center', alignItems: 'center' }, backText: { fontSize: 33, lineHeight: 37, color: '#335f4d' }, topTitle: { color: '#718078', fontSize: 10, fontWeight: '800', letterSpacing: 1.8 },
-  columns: { gap: 0 }, wideColumns: { flexDirection: 'row', alignItems: 'flex-start', gap: 30 }, previewColumn: { flex: 1.1, minWidth: 0 }, detailsColumn: { flex: 0.9, minWidth: 0 }, previewCard: { marginTop: 6, minHeight: 225, borderRadius: 20, overflow: 'hidden', backgroundColor: '#e8eee9', alignItems: 'center', justifyContent: 'center' }, imagePreview: { width: '100%', height: 420 }, pdfPreview: { width: '100%', minHeight: 225, alignItems: 'center', justifyContent: 'center' }, pdfIcon: { width: 54, height: 62, textAlign: 'center', textAlignVertical: 'center', backgroundColor: '#fff', overflow: 'hidden', borderRadius: 14, color: '#b65748', fontWeight: '800', fontSize: 15 }, previewTitle: { marginTop: 14, color: '#395c4c', fontWeight: '700', fontSize: 14 }, previewHint: { marginTop: 5, color: '#829087', fontSize: 11 },
-  titleBlock: { marginTop: 23, marginBottom: 17 }, categoryBadge: { alignSelf: 'flex-start', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 10, backgroundColor: '#dcebe2' }, categoryText: { textTransform: 'capitalize', color: '#39715b', fontSize: 10, fontWeight: '800' }, title: { marginTop: 11, color: '#23372d', fontSize: 24, lineHeight: 30, fontWeight: '700' }, subtitle: { marginTop: 5, color: '#75847b', fontSize: 14 },
-  detailsCard: { backgroundColor: '#fff', borderRadius: 17, paddingHorizontal: 16, borderWidth: 1, borderColor: '#ebefeb' }, detailRow: { paddingVertical: 15, gap: 6 }, detailLabel: { color: '#819087', letterSpacing: 1.1, fontSize: 9, fontWeight: '800' }, detailValue: { color: '#2b3e33', fontSize: 14, lineHeight: 20 }, rule: { height: 1, backgroundColor: '#eff2ef' },
-  ocrCard: { marginTop: 13, backgroundColor: '#fff', borderRadius: 17, padding: 16, borderWidth: 1, borderColor: '#ebefeb' }, ocrHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }, ocrTitle: { color: '#2b3e33', fontSize: 16, fontWeight: '700' }, ocrStatus: { color: '#176b5b', backgroundColor: '#e6f0e9', paddingHorizontal: 9, paddingVertical: 6, borderRadius: 10, fontSize: 10, fontWeight: '700' }, ocrFailed: { color: '#a94437', backgroundColor: '#fff0ed' }, ocrHint: { marginTop: 10, color: '#75847b', fontSize: 12, lineHeight: 18 }, ocrError: { marginTop: 10, color: '#a94437', fontSize: 12, lineHeight: 18 }, extractedText: { maxHeight: 420, marginTop: 12, padding: 12, borderRadius: 12, backgroundColor: '#f6f8f5', color: '#34473d', fontSize: 13, lineHeight: 20 }, processing: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 12 }, ocrButton: { minHeight: 44, marginTop: 12, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: '#176b5b' }, ocrButtonText: { color: '#fff', fontSize: 13, fontWeight: '700' }, copyButton: { alignSelf: 'flex-start', marginTop: 10, paddingHorizontal: 13, paddingVertical: 9, borderRadius: 10, backgroundColor: '#e5eee8' }, copyText: { color: '#176b5b', fontWeight: '700', fontSize: 12 },
-  actions: { flexDirection: 'row', gap: 10, marginTop: 17 }, editButton: { flex: 1, height: 51, borderRadius: 14, backgroundColor: '#176b5b', justifyContent: 'center', alignItems: 'center' }, editText: { color: '#fff', fontWeight: '700', fontSize: 14 }, deleteButton: { width: 105, height: 51, borderRadius: 14, backgroundColor: '#fff0ed', justifyContent: 'center', alignItems: 'center' }, deleteText: { color: '#ac4a3b', fontWeight: '700', fontSize: 14 },
-  muted: { color: '#7d8982', fontSize: 13, textAlign: 'center', lineHeight: 19 }, errorTitle: { color: '#26392f', fontSize: 18, fontWeight: '700', textAlign: 'center' }, action: { marginTop: 10, paddingHorizontal: 18, paddingVertical: 11, borderRadius: 12, backgroundColor: '#176b5b' }, actionText: { color: '#fff', fontWeight: '700' },
+  flex: { flex: 1, minWidth: 0 },
+  titleRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-start', gap: space.md, marginBottom: space.xl },
+  typeTile: { width: 48, height: 48, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center' },
+  titleCopy: { flex: 1, minWidth: 220 },
+  badges: { flexDirection: 'row', flexWrap: 'wrap', gap: space.xs, marginTop: space.sm },
+  headerActions: { flexDirection: 'row', gap: space.sm },
+  columns: { gap: space.lg },
+  wideColumns: { flexDirection: 'row', alignItems: 'flex-start' },
+  wideColumn: { flex: 1 },
+  previewColumn: { minWidth: 0 },
+  detailsColumn: { minWidth: 0 },
+  previewCard: { overflow: 'hidden' },
+  imagePreview: { width: '100%', height: 460 },
+  filePreview: { minHeight: 260, alignItems: 'center', justifyContent: 'center', gap: space.sm, padding: space.xl },
+  fileIcon: { width: 64, height: 72, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', marginBottom: space.xs },
+  previewFooter: { flexDirection: 'row', alignItems: 'center', gap: space.sm, paddingHorizontal: space.md, paddingVertical: space.sm, borderTopWidth: StyleSheet.hairlineWidth },
+  block: { marginTop: space.lg },
+  cardHead: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
+  hint: { marginTop: space.md, marginBottom: space.sm },
+  extractedText: { maxHeight: 420, marginTop: space.md, padding: space.md, borderRadius: radius.md, borderWidth: 1, fontSize: 13, lineHeight: 20 },
+  cardActions: { flexDirection: 'row', marginTop: space.sm },
 });

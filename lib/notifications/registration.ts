@@ -5,6 +5,7 @@ import { AndroidImportance } from 'expo-notifications';
 import * as SecureStore from 'expo-secure-store';
 import { markNotificationRead, registerDeviceToken, removeDeviceToken, type DevicePlatform } from '@/lib/supabase/services/notifications';
 import { getPermissionState } from './permission';
+import { isExpoPushToken } from './delivery';
 import { publicEnvironment } from '@/lib/config/public-environment';
 
 const DEVICE_KEY = 'lifeledger-notification-token';
@@ -39,19 +40,41 @@ function decodeVapidKey(value: string): Uint8Array<ArrayBuffer> {
   return bytes;
 }
 
+/** Android channel used by reminder pushes (the server sends `channelId: 'default'`). */
+async function ensureAndroidChannel(): Promise<void> {
+  if (Platform.OS !== 'android') return;
+  await Notifications.setNotificationChannelAsync('default', { name: 'Warranty reminders', importance: AndroidImportance.DEFAULT });
+}
+
+let foregroundConfigured = false;
+/**
+ * Shows reminders that arrive while the app is open (Android/iOS). Without a handler, expo-notifications
+ * drops foreground notifications silently. Safe to call more than once; does nothing on web, where the
+ * service worker displays notifications.
+ */
+export function configureForegroundNotifications(): void {
+  if (foregroundConfigured || (Platform.OS !== 'ios' && Platform.OS !== 'android')) return;
+  foregroundConfigured = true;
+  Notifications.setNotificationHandler({
+    handleNotification: async () => ({ shouldShowBanner: true, shouldShowList: true, shouldPlaySound: true, shouldSetBadge: false }),
+  });
+}
+
 export async function registerForNotifications(): Promise<PermissionResult> {
   if (Platform.OS === 'web') return registerWebPush();
   if (Platform.OS !== 'ios' && Platform.OS !== 'android') return { ok: false, message: 'Notifications are not supported on this platform.', platform: null };
 
+  // Android 13+ only shows the POST_NOTIFICATIONS prompt once a notification channel exists.
+  await ensureAndroidChannel();
   const permission = await Notifications.getPermissionsAsync();
-  const requested = permission.granted ? permission : await Notifications.requestPermissionsAsync();
-  if (!requested.granted) return { ok: false, message: 'Notification permission was denied in device settings.', platform: Platform.OS };
-  if (Platform.OS === 'android') await Notifications.setNotificationChannelAsync('default', { name: 'Warranty reminders', importance: AndroidImportance.DEFAULT });
+  const requested = permission.granted || !permission.canAskAgain ? permission : await Notifications.requestPermissionsAsync();
+  if (!requested.granted) return { ok: false, message: 'Notification permission is off. Allow notifications for LifeLedger in device settings.', platform: Platform.OS };
 
   const projectId = Constants.easConfig?.projectId ?? Constants.expoConfig?.extra?.eas?.projectId;
   if (!projectId) return { ok: false, message: 'Native push needs an EAS project ID before a push token can be registered.', platform: Platform.OS };
   try {
     const { data } = await Notifications.getExpoPushTokenAsync({ projectId });
+    if (!isExpoPushToken(data)) return { ok: false, message: 'The device returned an unexpected push token. Please try again.', platform: Platform.OS };
     const result = await registerDeviceToken(Platform.OS, data);
     if (result.error) return { ok: false, message: result.error, platform: Platform.OS };
     await saveRegisteredToken(Platform.OS, data);
@@ -125,9 +148,11 @@ export function watchNativePushTokenRefresh(): { remove: () => void } | null {
   const syncCurrentToken = async () => {
     const permission = await Notifications.getPermissionsAsync();
     if (!permission.granted) return;
+    await ensureAndroidChannel();
     const projectId = Constants.easConfig?.projectId ?? Constants.expoConfig?.extra?.eas?.projectId;
     if (!projectId) return;
     const { data } = await Notifications.getExpoPushTokenAsync({ projectId });
+    if (!isExpoPushToken(data)) return;
     const result = await registerDeviceToken(platform, data);
     if (!result.error) await saveRegisteredToken(platform, data);
   };

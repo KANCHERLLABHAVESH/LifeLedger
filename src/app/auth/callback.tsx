@@ -1,7 +1,6 @@
 import { router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { AuthScreen, Button, Notice, StateView } from '@/src/components/ui';
 
 import { useAuth } from '@/lib/auth/auth-provider';
 import { exchangeCallbackCode } from '@/lib/supabase/auth-callback';
@@ -41,24 +40,15 @@ export default function AuthCallbackScreen() {
   }, [destination, session]);
 
   return (
-    <SafeAreaView style={styles.screen}>
+    <AuthScreen title={message ? 'Link problem' : 'Signing you in'} subtitle={message ? 'This sign-in or recovery link could not be used.' : 'Finishing secure sign-in…'}>
       {message ? (
         <>
-          <Text accessibilityRole="alert" style={styles.error}>{message}</Text>
-          <Pressable onPress={() => router.replace('/')} style={styles.button}>
-            <Text style={styles.buttonText}>Back to LifeLedger</Text>
-          </Pressable>
+          <Notice tone="danger" message={message} />
+          <Button fullWidth icon="arrow-back" label="Back to LifeLedger" onPress={() => router.replace('/')} />
         </>
       ) : (
-        <ActivityIndicator />
+        <StateView compact kind="loading" message="Verifying your link…" />
       )}
-    </SafeAreaView>
+    </AuthScreen>
   );
 }
-
-const styles = StyleSheet.create({
-  screen: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24, gap: 16 },
-  error: { color: '#b42318', textAlign: 'center' },
-  button: { paddingVertical: 12, paddingHorizontal: 20, borderRadius: 10, backgroundColor: '#176b5b' },
-  buttonText: { color: '#fff', fontWeight: '600' },
-});
