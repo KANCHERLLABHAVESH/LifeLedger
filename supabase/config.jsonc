@@ -468,6 +468,12 @@
   "functions": {
     "process-warranty-reminders": {
       "verify_jwt": false
+    },
+    // Deployed with --no-verify-jwt; it authenticates with its own shared secret and is disabled by
+    // default. Recorded here so a redeploy without the flag behaves the same. Delete the function
+    // (and this entry) once first-admin bootstrap is confirmed complete.
+    "bootstrap-admin": {
+      "verify_jwt": false
     }
   },
 

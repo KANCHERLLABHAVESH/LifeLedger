@@ -18,8 +18,17 @@ export function getAuthCallbackUrl(platform: string = Platform.OS, webOrigin?: s
   return `${origin.replace(/\/$/, '')}/auth/callback`;
 }
 
+/**
+ * Email link types that Supabase verifies with verifyOtp({ token_hash, type }). Unlike a PKCE `code`,
+ * a token_hash link needs no code verifier, so it also works when the email is opened in a different
+ * browser or on another device than the one that requested it.
+ */
+export const EMAIL_OTP_TYPES = ['signup', 'invite', 'magiclink', 'recovery', 'email_change', 'email'] as const;
+export type EmailOtpType = (typeof EMAIL_OTP_TYPES)[number];
+
 export type CallbackParams =
   | { kind: 'code'; code: string }
+  | { kind: 'token_hash'; tokenHash: string; type: EmailOtpType }
   | { kind: 'error'; message: string }
   | { kind: 'empty' };
 
@@ -41,6 +50,14 @@ export function parseCallbackUrl(url: string): CallbackParams {
   const params = readParams(url);
   const error = params.get('error_description') ?? params.get('error');
   if (error) return { kind: 'error', message: error.replace(/\+/g, ' ') };
+  const tokenHash = params.get('token_hash');
+  if (tokenHash) {
+    const type = params.get('type');
+    if (!type || !(EMAIL_OTP_TYPES as readonly string[]).includes(type)) {
+      return { kind: 'error', message: 'This email link is missing a valid type. Request a new link.' };
+    }
+    return { kind: 'token_hash', tokenHash, type: type as EmailOtpType };
+  }
   const code = params.get('code');
   if (code) return { kind: 'code', code };
   return { kind: 'empty' };
@@ -69,10 +86,38 @@ export function exchangeCallbackCode(code: string): Promise<CallbackResult> {
   return pending;
 }
 
+const verifications = new Map<string, Promise<CallbackResult>>();
+
+/** Verifies a token_hash email link. Shared per token (single-use), like exchangeCallbackCode. */
+export function verifyEmailTokenHash(tokenHash: string, type: EmailOtpType): Promise<CallbackResult> {
+  const existing = verifications.get(tokenHash);
+  if (existing) return existing;
+  const pending = supabase.auth
+    .verifyOtp({ token_hash: tokenHash, type })
+    .then(({ error }): CallbackResult => ({
+      error: error ? error.message : null,
+      isPasswordRecovery: !error && type === 'recovery',
+    }))
+    .catch((cause: unknown): CallbackResult => ({
+      error: cause instanceof Error ? cause.message : 'Could not verify this email link.',
+      isPasswordRecovery: false,
+    }));
+  verifications.set(tokenHash, pending);
+  return pending;
+}
+
+/** Plain-language replacement for the SDK's PKCE verifier error, which mentions SSR frameworks. */
+export function friendlyCallbackError(message: string): string {
+  return /code verifier/i.test(message)
+    ? 'This link was opened in a different browser or device from the one where it was requested. Open it in the same browser, or request a new link here.'
+    : message;
+}
+
 /** Completes sign-in from a full callback URL. */
 export async function completeAuthFromUrl(url: string): Promise<CallbackResult> {
   const parsed = parseCallbackUrl(url);
   if (parsed.kind === 'error') return { error: parsed.message, isPasswordRecovery: false };
+  if (parsed.kind === 'token_hash') return verifyEmailTokenHash(parsed.tokenHash, parsed.type);
   if (parsed.kind === 'empty') {
     return { error: 'The sign-in callback did not include an authorization code.', isPasswordRecovery: false };
   }

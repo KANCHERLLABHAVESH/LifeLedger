@@ -61,6 +61,31 @@ describe('admin data access boundaries', () => {
   });
 });
 
+describe('database role and audit protections', () => {
+  const sql = read('supabase', 'migrations', '20261212001000_add_admin_roles.sql');
+
+  it('enables RLS and limits role and audit log table access', () => {
+    expect(sql).toMatch(/alter table public\.user_roles enable row level security/);
+    expect(sql).toMatch(/revoke all on public\.user_roles from public, anon, authenticated/);
+    expect(sql).toMatch(/grant select on public\.user_roles to authenticated/);
+    expect(sql).toMatch(/alter table public\.admin_audit_log enable row level security/);
+    expect(sql).toMatch(/revoke all on public\.admin_audit_log from public, anon, authenticated/);
+    expect(sql).toMatch(/grant select, insert on public\.admin_audit_log to service_role/);
+    expect(sql).toMatch(/revoke update, delete, truncate on public\.admin_audit_log from service_role/);
+  });
+
+  it('scopes role reads to self/admin and audit reads to admins', () => {
+    expect(sql).toMatch(/create policy "user_roles_select_own_or_admin"[\s\S]*?using \(user_id = \(select auth\.uid\(\)\) or \(select public\.is_admin\(\)\)\)/);
+    expect(sql).toMatch(/create policy "admin_audit_log_select_admin"[\s\S]*?using \(\(select public\.is_admin\(\)\)\)/);
+  });
+
+  it('blocks audit row edits/deletes/truncates, including privileged-role attempts', () => {
+    expect(sql).toMatch(/before update or delete on public\.admin_audit_log[\s\S]*?execute function public\.prevent_admin_audit_log_change\(\)/);
+    expect(sql).toMatch(/before truncate on public\.admin_audit_log[\s\S]*?execute function public\.prevent_admin_audit_log_change\(\)/);
+    expect(sql).toMatch(/raise exception 'admin_audit_log is append-only'/);
+  });
+});
+
 describe('admin console stays separate from the user app', () => {
   it('is not part of the user navigation or app shell', () => {
     expect(read('lib', 'navigation', 'model.ts')).not.toMatch(/admin/i);

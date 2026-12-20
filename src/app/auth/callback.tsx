@@ -3,9 +3,9 @@ import { useEffect, useState } from 'react';
 import { AuthScreen, Button, Notice, StateView } from '@/src/components/ui';
 
 import { useAuth } from '@/lib/auth/auth-provider';
-import { exchangeCallbackCode } from '@/lib/supabase/auth-callback';
+import { EMAIL_OTP_TYPES, exchangeCallbackCode, friendlyCallbackError, verifyEmailTokenHash, type EmailOtpType } from '@/lib/supabase/auth-callback';
 
-type Params = { code?: string; error?: string; error_description?: string };
+type Params = { code?: string; token_hash?: string; type?: string; error?: string; error_description?: string };
 
 /**
  * Handles lifeledger://auth/callback deep links: Google OAuth (Android delivers
@@ -13,18 +13,24 @@ type Params = { code?: string; error?: string; error_description?: string };
  * password-reset links. The code exchange is shared, so a code is never used twice.
  */
 export default function AuthCallbackScreen() {
-  const { code, error, error_description: errorDescription } = useLocalSearchParams<Params>();
+  const { code, token_hash: tokenHash, type, error, error_description: errorDescription } = useLocalSearchParams<Params>();
   const { session } = useAuth();
+  // token_hash links (verifyOtp) work in any browser; PKCE `code` links need the requesting browser.
+  const otpType = tokenHash && type && (EMAIL_OTP_TYPES as readonly string[]).includes(type) ? (type as EmailOtpType) : null;
   const linkError =
-    errorDescription ?? error ?? (code ? null : 'This sign-in link is missing its authorization code.');
+    errorDescription ?? error
+    ?? (tokenHash && !otpType ? 'This email link is missing a valid type. Request a new link.' : null)
+    ?? (code || otpType ? null : 'This sign-in link is missing its authorization code.');
   const [exchangeError, setExchangeError] = useState<string | null>(null);
   const [destination, setDestination] = useState<'/(app)' | '/(app)/update-password' | null>(null);
-  const message = linkError ?? exchangeError;
+  const message = linkError ?? (exchangeError ? friendlyCallbackError(exchangeError) : null);
 
   useEffect(() => {
-    if (linkError || !code) return;
+    if (linkError) return;
+    const pending = tokenHash && otpType ? verifyEmailTokenHash(tokenHash, otpType) : code ? exchangeCallbackCode(code) : null;
+    if (!pending) return;
     let active = true;
-    exchangeCallbackCode(code).then((result) => {
+    pending.then((result) => {
       if (!active) return;
       if (result.error) setExchangeError(result.error);
       else setDestination(result.isPasswordRecovery ? '/(app)/update-password' : '/(app)');
@@ -32,7 +38,7 @@ export default function AuthCallbackScreen() {
     return () => {
       active = false;
     };
-  }, [code, linkError]);
+  }, [code, tokenHash, otpType, linkError]);
 
   // Navigate only once the new session has reached the route guard in _layout.tsx.
   useEffect(() => {

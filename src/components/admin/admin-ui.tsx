@@ -31,7 +31,7 @@ export type AdminResource<T> = {
  */
 export function useAdminResource<T>(load: () => Promise<ServiceResult<T>>, key: string): AdminResource<T> {
   const [nonce, setNonce] = useState(0);
-  const [result, setResult] = useState<ResourceResult<T>>({ token: '', loaded: false, data: null, error: null });
+  const [result, setResult] = useState<ResourceResult<T>>({ token: '', scope: '', loaded: false, data: null, error: null });
   const loadRef = useRef(load);
   // Always call the latest loader (it closes over the current search/page) without re-running on every render.
   useEffect(() => { loadRef.current = load; });
@@ -41,14 +41,14 @@ export function useAdminResource<T>(load: () => Promise<ServiceResult<T>>, key: 
     let alive = true;
     const settle = (value: ServiceResult<T> | null) => {
       if (!alive) return;
-      setResult((previous) => settleResource(previous, token, value));
+      setResult((previous) => settleResource(previous, token, value, key));
     };
     loadRef.current().then(settle, () => settle(null));
     return () => { alive = false; };
-  }, [token]);
+  }, [key, token]);
 
   const reload = useCallback(() => setNonce((value) => value + 1), []);
-  return { ...resourceView(result, token), reload };
+  return { ...resourceView(result, token, key), reload };
 }
 
 // ---------------------------------------------------------------------------------------------

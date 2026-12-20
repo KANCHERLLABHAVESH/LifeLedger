@@ -49,7 +49,7 @@ describe('admin layout and navigation', () => {
 });
 
 describe('loading and error states', () => {
-  const empty: ResourceResult<number> = { token: '', loaded: false, data: null, error: null };
+  const empty: ResourceResult<number> = { token: '', scope: '', loaded: false, data: null, error: null };
   it('loads, then shows data', () => {
     expect(resourceView(empty, 'a#0')).toEqual({ status: 'loading', data: null, error: null, refreshing: false });
     const ok = settleResource(empty, 'a#0', { data: 5, error: null });
@@ -61,10 +61,17 @@ describe('loading and error states', () => {
     expect(resourceView(settleResource(empty, 'a#0', null), 'a#0').error).toMatch(/try again/);
   });
   it('keeps data visible while refreshing and after a failed refresh', () => {
-    const ok = settleResource(empty, 'a#0', { data: 5, error: null });
-    expect(resourceView(ok, 'a#1')).toEqual({ status: 'ready', data: 5, error: null, refreshing: true });
-    const failed = settleResource(ok, 'a#1', { data: null, error: 'Network down' });
+    const ok = settleResource(empty, 'a#0', { data: 5, error: null }, 'a');
+    expect(resourceView(ok, 'a#1', 'a')).toEqual({ status: 'ready', data: 5, error: null, refreshing: true });
+    const failed = settleResource(ok, 'a#1', { data: null, error: 'Network down' }, 'a');
     expect(resourceView(failed, 'a#1')).toEqual({ status: 'ready', data: 5, error: 'Network down', refreshing: false });
+  });
+  it('does not show results from a previous search or filter while a new query loads', () => {
+    const previous = settleResource(empty, 'search=alex#0', { data: 5, error: null }, 'search=alex');
+    expect(resourceView(previous, 'search=bea#0', 'search=bea')).toEqual({ status: 'loading', data: null, error: null, refreshing: false });
+    const failed = settleResource(previous, 'search=bea#0', { data: null, error: 'Network down' }, 'search=bea');
+    expect(failed).toMatchObject({ loaded: false, data: null, error: 'Network down', scope: 'search=bea' });
+    expect(resourceView(failed, 'search=bea#0', 'search=bea').status).toBe('error');
   });
   it('treats a successful empty result (user not found) as ready', () => {
     const missing = settleResource<number>(empty, 'u#0', { data: null, error: null });
@@ -137,6 +144,8 @@ describe('search, pagination and filters', () => {
     expect(auditDateRange('', '')).toEqual({ from: null, to: null, error: null });
     expect(auditDateRange('2026-12-01', '2026-12-13')).toEqual({ from: '2026-12-01T00:00:00.000Z', to: '2026-12-14T00:00:00.000Z', error: null });
     expect(auditDateRange('12/01/2026', '').error).toMatch(/YYYY-MM-DD/);
+    expect(auditDateRange('2026-02-30', '').error).toMatch(/YYYY-MM-DD/);
+    expect(auditDateRange('2024-02-29', '').error).toBeNull();
     expect(auditDateRange('2026-12-13', '2026-12-01').error).toMatch(/on or before/);
   });
 });

@@ -255,6 +255,21 @@ describe('process-warranty-reminders function (static checks)', () => {
     expect(source).toMatch(/\.from\('device_tokens'\)\.delete\(\)\.eq\('id', result\.deviceId\)\.eq\('user_id', row\.user_id\)/);
   });
 
+  it('reports receipt-check attempts separately from successful checks and failures', () => {
+    expect(source).toMatch(/receiptCheckAttempts:\s*number/);
+    expect(source).toMatch(/receiptCheckFailures:\s*number/);
+    expect(source).toMatch(/stats\.receiptCheckAttempts \+= 1/);
+    expect(source).toMatch(/stats\.receiptCheckFailures \+= 1/);
+    expect(source).toMatch(/if \(updateError\) throw new Error\(`Receipt results could not be saved:/);
+    expect(source).toMatch(/receipt_retry_schedule_failed/);
+  });
+
+  it('gives receipts from a push retry a fresh set of receipt checks', () => {
+    // Without the reset, a row that already used its 3 checks would drop the retry's receipts unchecked.
+    expect(source).toMatch(/provider_receipts: \[\.\.\.previousReceipts, \.\.\.summary\.receipts\]/);
+    expect(source).toMatch(/\.\.\.\(summary\.receipts\.length \? \{ receipt_check_attempts: 0 \} : \{\}\)/);
+  });
+
   it('logs only redacted errors and never tokens, subscriptions or secrets', () => {
     const logCalls = source.match(/console\.\w+\([^;]*;/g) ?? [];
     expect(logCalls.length).toBeGreaterThan(0);
@@ -293,5 +308,32 @@ describe('warranty reminder cron SQL', () => {
   it('checks Vault secrets by name and length without selecting their values', () => {
     expect(active).toMatch(/length\(decrypted_secret\) as value_length/);
     expect(active).not.toMatch(/select\s+name,\s*decrypted_secret\b/);
+  });
+});
+
+describe('native push token refresh respects "Unregister this device"', () => {
+  const registration = read('lib', 'notifications', 'registration.ts');
+  const watcher = registration.slice(registration.indexOf('export function watchNativePushTokenRefresh'));
+
+  it('only re-registers a device that is still opted in (has a saved token)', () => {
+    const guard = watcher.indexOf('if (!(await getSavedToken())) return;');
+    expect(guard).toBeGreaterThan(-1);
+    expect(guard).toBeLessThan(watcher.indexOf('registerDeviceToken('));
+  });
+
+  it('unregistering clears the saved token that the watcher checks', () => {
+    expect(registration).toMatch(/if \(!removed\.error\) await clearSavedToken\(\);/);
+  });
+});
+
+describe('native push watcher survives Expo Go (addPushTokenListener throwing)', () => {
+  const registration = read('lib', 'notifications', 'registration.ts');
+  const watcher = registration.slice(registration.indexOf('export function watchNativePushTokenRefresh'));
+
+  it('wraps addPushTokenListener in try/catch and returns null if it throws', () => {
+    expect(watcher).toMatch(/try \{\s*subscription = Notifications\.addPushTokenListener/);
+    const guardStart = watcher.indexOf('try {');
+    const catchReturn = watcher.indexOf('return null;', guardStart);
+    expect(catchReturn).toBeGreaterThan(guardStart);
   });
 });

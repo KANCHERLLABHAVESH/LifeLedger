@@ -51,7 +51,7 @@ export function activeAdminSection(pathname: string): string {
 // Resource state (used by useAdminResource)
 // ---------------------------------------------------------------------------------------------
 
-export type ResourceResult<T> = { token: string; loaded: boolean; data: T | null; error: string | null };
+export type ResourceResult<T> = { token: string; scope: string; loaded: boolean; data: T | null; error: string | null };
 export type ResourceView<T> = { status: 'loading' | 'error' | 'ready'; data: T | null; error: string | null; refreshing: boolean };
 
 /**
@@ -59,7 +59,8 @@ export type ResourceView<T> = { status: 'loading' | 'error' | 'ready'; data: T |
  * count). Before the first success it is loading, then error; once loaded, data stays visible while a
  * refresh is in flight and after a failed refresh (with the error shown as a notice).
  */
-export function resourceView<T>(result: ResourceResult<T>, token: string): ResourceView<T> {
+export function resourceView<T>(result: ResourceResult<T>, token: string, scope = result.scope): ResourceView<T> {
+  if (result.scope !== scope) return { status: 'loading', data: null, error: null, refreshing: false };
   const inFlight = result.token !== token;
   return {
     status: result.loaded ? 'ready' : inFlight ? 'loading' : 'error',
@@ -70,9 +71,10 @@ export function resourceView<T>(result: ResourceResult<T>, token: string): Resou
 }
 
 /** Next settled result: success replaces the data; failure keeps the last good data. */
-export function settleResource<T>(previous: ResourceResult<T>, token: string, value: { data: T | null; error: string | null } | null): ResourceResult<T> {
-  if (value && value.error === null) return { token, loaded: true, data: value.data, error: null };
-  return { token, loaded: previous.loaded, data: previous.data, error: value?.error ?? 'Something went wrong. Please try again.' };
+export function settleResource<T>(previous: ResourceResult<T>, token: string, value: { data: T | null; error: string | null } | null, scope = previous.scope): ResourceResult<T> {
+  if (value && value.error === null) return { token, scope, loaded: true, data: value.data, error: null };
+  const sameScope = previous.scope === scope;
+  return { token, scope, loaded: sameScope && previous.loaded, data: sameScope ? previous.data : null, error: value?.error ?? 'Something went wrong. Please try again.' };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -298,7 +300,11 @@ export function normalizeAdminSearch(value: string): string {
 
 /** Date filter for the audit log: inclusive "from" day start and exclusive next-day "to", in UTC. */
 export function auditDateRange(from: string, to: string): { from: string | null; to: string | null; error: string | null } {
-  const valid = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(`${value}T00:00:00Z`));
+  const valid = (value: string) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+    const parsed = new Date(`${value}T00:00:00Z`);
+    return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+  };
   const fromValue = from.trim(); const toValue = to.trim();
   if (fromValue && !valid(fromValue)) return { from: null, to: null, error: 'Use YYYY-MM-DD for the start date.' };
   if (toValue && !valid(toValue)) return { from: null, to: null, error: 'Use YYYY-MM-DD for the end date.' };

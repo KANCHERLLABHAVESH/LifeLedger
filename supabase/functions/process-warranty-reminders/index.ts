@@ -37,7 +37,10 @@ type LogRow = {
   provider_receipts: unknown; receipt_check_at: string | null;
 };
 type Stats = {
-  receiptsChecked: number; scheduled: number; delivered: number; cancelled: number; failed: number;
+  // A receipt check is one Expo getReceipts request for a notification log row. `receiptsChecked`
+  // counts rows whose result was fetched and persisted; attempts/failures expose provider and DB errors.
+  receiptsChecked: number; receiptCheckAttempts: number; receiptCheckFailures: number;
+  scheduled: number; delivered: number; cancelled: number; failed: number;
   pushRetried: number; pushRetryCancelled: number; devicesDelivered: number; devicesRetrying: number;
   invalidTokensRemoved: number; budgetExhausted: boolean;
 };
@@ -75,7 +78,7 @@ Deno.serve(async (request) => {
   const runAt = new Date(startedAt);
   const deadline = startedAt + RUN_TIME_BUDGET_MS;
   const sender = new PushSender(config);
-  const stats: Stats = { receiptsChecked: 0, scheduled: 0, delivered: 0, cancelled: 0, failed: 0, pushRetried: 0, pushRetryCancelled: 0, devicesDelivered: 0, devicesRetrying: 0, invalidTokensRemoved: 0, budgetExhausted: false };
+  const stats: Stats = { receiptsChecked: 0, receiptCheckAttempts: 0, receiptCheckFailures: 0, scheduled: 0, delivered: 0, cancelled: 0, failed: 0, pushRetried: 0, pushRetryCancelled: 0, devicesDelivered: 0, devicesRetrying: 0, invalidTokensRemoved: 0, budgetExhausted: false };
 
   try {
     stats.receiptsChecked = await checkExpoReceipts(admin, config, stats);
@@ -301,6 +304,9 @@ async function retryPush(admin: Admin, sender: PushSender, stats: Stats, row: Lo
     last_error: summary.lastError,
     provider_receipts: [...previousReceipts, ...summary.receipts],
     receipt_check_at: summary.receipts.length ? new Date(Date.now() + RECEIPT_DELAY_MS).toISOString() : row.receipt_check_at,
+    // New receipts get their own full set of checks; otherwise a row that already used its attempts
+    // would drop the retry's receipts unchecked (and never clean up a DeviceNotRegistered token).
+    ...(summary.receipts.length ? { receipt_check_attempts: 0 } : {}),
   });
   stats.pushRetried += 1;
 }
@@ -406,6 +412,7 @@ async function checkExpoReceipts(admin: Admin, config: NotificationServerConfig,
     const receipts = Array.isArray(row.provider_receipts) ? row.provider_receipts as ReceiptLink[] : [];
     if (!receipts.length) continue;
     const attempts = row.receipt_check_attempts + 1;
+    stats.receiptCheckAttempts += 1;
     try {
       const response = await fetch('https://exp.host/--/api/v2/push/getReceipts', {
         method: 'POST', headers: expoHeaders(config), signal: AbortSignal.timeout(10_000),
@@ -428,18 +435,21 @@ async function checkExpoReceipts(admin: Admin, config: NotificationServerConfig,
       }
       const keepPending = unresolved.length > 0 && attempts < 3;
       const previousResults = Array.isArray(row.provider_receipt_results) ? row.provider_receipt_results : [];
-      await admin.from('notification_logs').update({
+      const { error: updateError } = await admin.from('notification_logs').update({
         provider_receipts: keepPending ? unresolved : [], provider_receipt_results: [...previousResults, ...recorded].slice(-100),
         receipt_check_attempts: attempts, receipt_check_at: keepPending ? new Date(Date.now() + RECEIPT_DELAY_MS).toISOString() : null,
       }).eq('id', row.id).eq('user_id', row.user_id);
+      if (updateError) throw new Error(`Receipt results could not be saved: ${updateError.message}`);
       checked += 1;
     } catch (receiptError) {
+      stats.receiptCheckFailures += 1;
       logError('receipt_check_failed', receiptError);
       const keepPending = attempts < 3;
-      await admin.from('notification_logs').update({
+      const { error: retryUpdateError } = await admin.from('notification_logs').update({
         provider_receipts: keepPending ? receipts : [], receipt_check_attempts: attempts,
         receipt_check_at: keepPending ? new Date(Date.now() + RECEIPT_DELAY_MS).toISOString() : null,
       }).eq('id', row.id).eq('user_id', row.user_id);
+      if (retryUpdateError) logError('receipt_retry_schedule_failed', retryUpdateError);
     }
   }
   return checked;

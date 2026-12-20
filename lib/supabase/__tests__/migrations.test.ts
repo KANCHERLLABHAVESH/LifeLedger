@@ -18,12 +18,12 @@ const find = (prefix: string) => {
 };
 
 describe('migration set', () => {
-  it('has twelve uniquely versioned migrations in order', () => {
-    expect(files).toHaveLength(12);
+  it('has thirteen uniquely versioned migrations in order', () => {
+    expect(files).toHaveLength(13);
     const versions = files.map((name) => name.split('_')[0]);
     expect(new Set(versions).size).toBe(versions.length);
     expect([...versions].sort()).toEqual(versions);
-    expect(versions[versions.length - 1]).toBe('20261213000200');
+    expect(versions[versions.length - 1]).toBe('20261220000100');
   });
 
   it('contains no destructive statements', () => {
@@ -109,5 +109,29 @@ describe('20261213000100 push delivery tracking (upgrade safety)', () => {
   it('grants nothing to clients; only the service role writes delivery tracking', () => {
     expect(sql.toLowerCase()).not.toMatch(/\bgrant\b/);
     expect(sql.toLowerCase()).not.toMatch(/\bpolicy\b/);
+  });
+});
+
+describe('20261220000100 live admin session (signed-out tokens lose admin access)', () => {
+  const sql = find('20261220000100');
+
+  it('requires the token session to still exist for the same user and be within not_after', () => {
+    expect(sql).toMatch(/from auth\.sessions s/);
+    expect(sql).toMatch(/s\.id = nullif\(\(select auth\.jwt\(\)\) ->> 'session_id', ''\)::uuid/);
+    expect(sql).toMatch(/s\.user_id = \(select auth\.uid\(\)\)/);
+    expect(sql).toMatch(/s\.not_after is null or s\.not_after > now\(\)/);
+  });
+
+  it('still requires the admin role row', () => {
+    expect(sql).toMatch(/from public\.user_roles\s+where user_id = \(select auth\.uid\(\)\) and role = 'admin'/);
+  });
+
+  it('keeps is_admin security definer with an empty search_path and no anon execute', () => {
+    expect(sql).toMatch(/security definer\s+set search_path = ''/);
+    expect(sql).toMatch(/revoke all on function public\.is_admin\(\) from public, anon;/);
+  });
+
+  it('documents the read-only pre-deploy privilege check', () => {
+    expect(sql).toContain("has_table_privilege('postgres', 'auth.sessions', 'select')");
   });
 });

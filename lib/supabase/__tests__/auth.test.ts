@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { AUTH_CALLBACK_URL, exchangeCallbackCode, getAuthCallbackUrl, parseCallbackUrl } from '../auth-callback';
+import { AUTH_CALLBACK_URL, completeAuthFromUrl, exchangeCallbackCode, friendlyCallbackError, getAuthCallbackUrl, parseCallbackUrl, verifyEmailTokenHash } from '../auth-callback';
 import { requestPasswordReset, signInWithGoogle, updatePassword } from '../auth';
 
 const mockSignInWithOAuth = jest.fn<(...args: unknown[]) => Promise<unknown>>();
@@ -7,6 +7,7 @@ const mockExchangeCodeForSession = jest.fn<(...args: unknown[]) => Promise<unkno
 const mockOpenAuthSessionAsync = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 const mockResetPasswordForEmail = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 const mockUpdateUser = jest.fn<(...args: unknown[]) => Promise<unknown>>();
+const mockVerifyOtp = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 
 jest.mock('../client', () => ({
   supabaseConfigError: null,
@@ -16,6 +17,7 @@ jest.mock('../client', () => ({
       exchangeCodeForSession: (...args: unknown[]) => mockExchangeCodeForSession(...args),
       resetPasswordForEmail: (...args: unknown[]) => mockResetPasswordForEmail(...args),
       updateUser: (...args: unknown[]) => mockUpdateUser(...args),
+      verifyOtp: (...args: unknown[]) => mockVerifyOtp(...args),
     },
   },
 }));
@@ -157,5 +159,59 @@ describe('password recovery', () => {
     mockUpdateUser.mockResolvedValue({ error: null });
     await expect(updatePassword('a-new-password')).resolves.toEqual({ error: null });
     expect(mockUpdateUser).toHaveBeenCalledWith({ password: 'a-new-password' });
+  });
+});
+
+describe('token_hash email links (work across browsers and devices)', () => {
+  it('parses a token_hash link with a valid type', () => {
+    expect(parseCallbackUrl('https://app.example/auth/callback?token_hash=th1&type=recovery'))
+      .toEqual({ kind: 'token_hash', tokenHash: 'th1', type: 'recovery' });
+  });
+
+  it('prefers token_hash over a code when both are present', () => {
+    expect(parseCallbackUrl('lifeledger://auth/callback?code=c1&token_hash=th2&type=signup'))
+      .toEqual({ kind: 'token_hash', tokenHash: 'th2', type: 'signup' });
+  });
+
+  it('rejects a token_hash link without a valid type', () => {
+    expect(parseCallbackUrl('lifeledger://auth/callback?token_hash=th3').kind).toBe('error');
+    expect(parseCallbackUrl('lifeledger://auth/callback?token_hash=th3&type=sms').kind).toBe('error');
+  });
+
+  it('verifies with verifyOtp and never needs a PKCE code verifier', async () => {
+    mockVerifyOtp.mockResolvedValue({ data: session, error: null });
+    await expect(completeAuthFromUrl('lifeledger://auth/callback?token_hash=th4&type=signup'))
+      .resolves.toEqual({ error: null, isPasswordRecovery: false });
+    expect(mockVerifyOtp).toHaveBeenCalledWith({ token_hash: 'th4', type: 'signup' });
+    expect(mockExchangeCodeForSession).not.toHaveBeenCalled();
+  });
+
+  it('flags recovery token_hash links so the user is sent to set a new password', async () => {
+    mockVerifyOtp.mockResolvedValue({ data: session, error: null });
+    await expect(verifyEmailTokenHash('th5', 'recovery')).resolves.toEqual({ error: null, isPasswordRecovery: true });
+  });
+
+  it('verifies a token only once when the callback arrives twice', async () => {
+    mockVerifyOtp.mockResolvedValue({ data: session, error: null });
+    await Promise.all([verifyEmailTokenHash('th6', 'email'), verifyEmailTokenHash('th6', 'email')]);
+    expect(mockVerifyOtp).toHaveBeenCalledTimes(1);
+  });
+
+  it('surfaces an expired or used link', async () => {
+    mockVerifyOtp.mockResolvedValue({ data: null, error: { message: 'Email link is invalid or has expired' } });
+    await expect(verifyEmailTokenHash('th7', 'recovery'))
+      .resolves.toEqual({ error: 'Email link is invalid or has expired', isPasswordRecovery: false });
+  });
+});
+
+describe('friendlyCallbackError', () => {
+  it('replaces the SDK PKCE verifier message with plain guidance', () => {
+    const sdk = 'PKCE code verifier not found in storage. This can happen if the auth flow was initiated in a different browser or device, or if the storage was cleared. For SSR frameworks (Next.js, SvelteKit, etc.), use @supabase/ssr on both the server and client to store the code verifier in cookies.';
+    expect(friendlyCallbackError(sdk)).toMatch(/different browser or device/);
+    expect(friendlyCallbackError(sdk)).not.toMatch(/SvelteKit|@supabase\/ssr/);
+  });
+
+  it('keeps other messages unchanged', () => {
+    expect(friendlyCallbackError('Email link is invalid or has expired')).toBe('Email link is invalid or has expired');
   });
 });

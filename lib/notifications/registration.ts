@@ -146,6 +146,9 @@ export function watchNativePushTokenRefresh(): { remove: () => void } | null {
   if (Platform.OS !== 'ios' && Platform.OS !== 'android') return null;
   const platform = Platform.OS;
   const syncCurrentToken = async () => {
+    // Only keep an opted-in device's token current. "Unregister this device" clears the saved token,
+    // so without this check the next app launch would silently register the device again.
+    if (!(await getSavedToken())) return;
     const permission = await Notifications.getPermissionsAsync();
     if (!permission.granted) return;
     await ensureAndroidChannel();
@@ -157,10 +160,18 @@ export function watchNativePushTokenRefresh(): { remove: () => void } | null {
     if (!result.error) await saveRegisteredToken(platform, data);
   };
   void syncCurrentToken().catch(() => undefined);
-  const subscription = Notifications.addPushTokenListener(async () => {
-    try { await syncCurrentToken(); }
-    catch { /* next app foreground or settings visit can retry registration */ }
-  });
+  // addPushTokenListener throws in Expo Go on Android (SDK 53+ removed remote push there). That must
+  // not take down the whole app shell, which calls this from an effect: degrade to no watcher. A
+  // development or production build registers the listener normally.
+  let subscription: { remove: () => void };
+  try {
+    subscription = Notifications.addPushTokenListener(async () => {
+      try { await syncCurrentToken(); }
+      catch { /* next app foreground or settings visit can retry registration */ }
+    });
+  } catch {
+    return null;
+  }
   return { remove: () => subscription.remove() };
 }
 

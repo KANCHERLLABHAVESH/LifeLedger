@@ -21,12 +21,16 @@ export default function NotificationPreferencesScreen() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [permissionMessage, setPermissionMessage] = useState<string | null>(null);
-  const timeZone = currentDeviceTimeZone() ?? 'UTC';
+  // Reminders follow the time zone saved on the server (editable in Settings), not this device's zone.
+  // The device zone is only shown until the saved value has loaded.
+  const [savedTimeZone, setSavedTimeZone] = useState<string | null>(null);
+  const timeZone = savedTimeZone ?? currentDeviceTimeZone() ?? 'UTC';
   const load = useCallback(async () => {
     setLoading(true);
     const result = await getNotificationPreferences();
     if (result.error) showMessage('Preferences unavailable', result.error);
-    else if (result.data) setPreferences({ enabled: result.data.enabled, warranty_reminders_enabled: result.data.warranty_reminders_enabled, reminder_days: result.data.reminder_days, expired_follow_up_days: result.data.expired_follow_up_days, notification_channels: result.data.notification_channels });
+    else if (result.data) setSavedTimeZone(result.data.timezone ?? 'UTC');
+    if (!result.error && result.data) setPreferences({ enabled: result.data.enabled, warranty_reminders_enabled: result.data.warranty_reminders_enabled, reminder_days: result.data.reminder_days, expired_follow_up_days: result.data.expired_follow_up_days, notification_channels: result.data.notification_channels });
     setLoading(false);
   }, []);
   useFocusEffect(useCallback(() => { void load(); }, [load]));
