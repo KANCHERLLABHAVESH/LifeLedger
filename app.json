@@ -22,7 +22,7 @@
       }]
     ],
     "experiments": { "typedRoutes": true },
-    "web": { "bundler": "metro", "output": "static", "favicon": "./assets/favicon.png" },
+    "web": { "bundler": "metro", "output": "single", "favicon": "./assets/favicon.png" },
     "android": {
       "package": "com.bhavesh.lifeledger",
       "adaptiveIcon": {
